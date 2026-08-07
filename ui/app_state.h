@@ -33,9 +33,20 @@ struct ChatLine {
     int64_t fileTransferred = 0;
     std::string transferId;
     std::string retryPath;
+    // Stable message id from the structured chat protocol (empty for system
+    // lines and messages from legacy peers).
+    std::string msgId;
     // Runtime-only: when this line first appeared on screen (for the one-shot
     // entrance animation). Negative = not yet stamped by the chat draw loop.
     double appearAt = -1.0;
+    // Runtime-only wall-clock stamp (unix seconds), used for the date/time
+    // dividers. Filled on first draw; 0 = not stamped yet.
+    int64_t epochSec = 0;
+    // Runtime-only, lazily filled on first draw: URLs and video timestamps
+    // found in the text, rendered as small action chips under the bubble.
+    bool inlineScanned = false;
+    std::vector<std::string> inlineLinks;
+    std::vector<double> inlineStamps; // seconds
 };
 
 struct EventToast {

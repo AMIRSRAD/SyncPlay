@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -34,6 +35,131 @@
 // the original inline code in wWinMain, so the panel body below is verbatim.
 
 namespace {
+// Lazily scan a chat line for URLs and video timestamps; both become small
+// action chips under the bubble (seek-to / open / stream). Runs once per line.
+void ScanChatInline(ChatLine& line) {
+    if (line.inlineScanned)
+        return;
+    line.inlineScanned = true;
+    if (line.kind != ChatLineKind::Text)
+        return;
+    const std::string& s = line.text;
+
+    // URLs: scheme://... up to whitespace, trailing punctuation trimmed.
+    size_t pos = 0;
+    while ((pos = s.find("://", pos)) != std::string::npos && line.inlineLinks.size() < 2) {
+        size_t start = pos;
+        while (start > 0 && std::isalnum(static_cast<unsigned char>(s[start - 1])))
+            --start;
+        if (start == pos) {
+            pos += 3;
+            continue;
+        }
+        size_t end = pos + 3;
+        while (end < s.size() && !std::isspace(static_cast<unsigned char>(s[end])) &&
+               s[end] != '"' && s[end] != '<' && s[end] != '>')
+            ++end;
+        while (end > pos + 3 && (s[end - 1] == '.' || s[end - 1] == ',' || s[end - 1] == ')' ||
+                                 s[end - 1] == ']' || s[end - 1] == '!' || s[end - 1] == '?'))
+            --end;
+        const std::string url = s.substr(start, end - start);
+        if (url.size() > 10 && url.rfind("syncplay://", 0) != 0)
+            line.inlineLinks.push_back(url);
+        pos = end;
+    }
+
+    // Video timestamps: m:ss or h:mm:ss at token boundaries.
+    for (size_t i = 0; i < s.size() && line.inlineStamps.size() < 3;) {
+        if (!std::isdigit(static_cast<unsigned char>(s[i]))) {
+            ++i;
+            continue;
+        }
+        if (i > 0 && (std::isalnum(static_cast<unsigned char>(s[i - 1])) || s[i - 1] == ':' ||
+                      s[i - 1] == '/' || s[i - 1] == '.')) {
+            while (i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) ||
+                                    s[i] == ':' || s[i] == '/' || s[i] == '.'))
+                ++i;
+            continue;
+        }
+        size_t j = i;
+        int parts[3] = {0, 0, 0};
+        int np = 0;
+        while (j < s.size() && np < 3) {
+            const size_t d0 = j;
+            int val = 0;
+            while (j < s.size() && std::isdigit(static_cast<unsigned char>(s[j])) && j - d0 < 3) {
+                val = val * 10 + (s[j] - '0');
+                ++j;
+            }
+            if (j == d0)
+                break;
+            parts[np++] = val;
+            if (j + 1 < s.size() && s[j] == ':' &&
+                std::isdigit(static_cast<unsigned char>(s[j + 1])) && np < 3)
+                ++j;
+            else
+                break;
+        }
+        const bool boundary = j >= s.size() ||
+                              (!std::isalnum(static_cast<unsigned char>(s[j])) && s[j] != ':');
+        if (np >= 2 && boundary) {
+            double secs = -1.0;
+            if (np == 2 && parts[1] < 60)
+                secs = parts[0] * 60.0 + parts[1];
+            else if (np == 3 && parts[1] < 60 && parts[2] < 60)
+                secs = parts[0] * 3600.0 + parts[1] * 60.0 + parts[2];
+            if (secs >= 0.0)
+                line.inlineStamps.push_back(secs);
+        }
+        i = j + 1;
+    }
+}
+
+// "Today 21:34" / "Yesterday 18:02" / "Mar 3, 21:00" for the chat date dividers.
+std::string ChatDayLabel(int64_t epoch) {
+    const std::time_t t = static_cast<std::time_t>(epoch);
+    std::tm lt{};
+    localtime_s(&lt, &t);
+    const std::time_t nowT = std::time(nullptr);
+    std::tm nt{};
+    localtime_s(&nt, &nowT);
+    char buf[64];
+    if (lt.tm_year == nt.tm_year && lt.tm_yday == nt.tm_yday) {
+        std::snprintf(buf, sizeof(buf), "Today %02d:%02d", lt.tm_hour, lt.tm_min);
+        return buf;
+    }
+    const std::time_t yesterdayT = nowT - 24 * 3600;
+    std::tm yt{};
+    localtime_s(&yt, &yesterdayT);
+    if (lt.tm_year == yt.tm_year && lt.tm_yday == yt.tm_yday) {
+        std::snprintf(buf, sizeof(buf), "Yesterday %02d:%02d", lt.tm_hour, lt.tm_min);
+        return buf;
+    }
+    static const char* kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    std::snprintf(buf, sizeof(buf), "%s %d, %02d:%02d", kMonths[lt.tm_mon % 12], lt.tm_mday,
+                  lt.tm_hour, lt.tm_min);
+    return buf;
+}
+
+// Does this URL look like something mpv can stream directly?
+bool LooksLikeMediaUrl(const std::string& url) {
+    std::string u = url;
+    const size_t q = u.find_first_of("?#");
+    if (q != std::string::npos)
+        u.resize(q);
+    std::transform(u.begin(), u.end(), u.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    static const char* kExt[] = {".mp4", ".mkv", ".webm", ".avi", ".mov",
+                                 ".m3u8", ".mpd", ".ts", ".mp3", ".flac"};
+    for (const char* e : kExt) {
+        const size_t el = std::strlen(e);
+        if (u.size() > el && u.compare(u.size() - el, el, e) == 0)
+            return true;
+    }
+    return u.find(".m3u8") != std::string::npos;
+}
+
 // Minimal ghost close button in the panel's top-right corner. Call right after
 // BeginPanel* (cursor position is preserved). Returns true when clicked.
 bool PanelCloseButton(const std::function<float(float)>& tune) {
@@ -1651,7 +1777,6 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
             static size_t lastChatCount = 0;
             static bool forceChatScroll = false;
             static bool focusChatInput = false;
-            static int pendingChatScrollFrames = 0;
             static int chatSubView = 0; // 0 chat, 1 files
             const float rightW = headerBtn * 4.0f + gap * 3.0f;
             const float rightX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - rightW;
@@ -1847,7 +1972,11 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                 renderFilesView();
             } else {
             const bool chatAppearing = ImGui::IsWindowAppearing();
-            const float inputRowH = ImGui::GetFrameHeight();
+            // Extra vertical room in the input: Persian/Arabic glyphs descend
+            // well below the Latin baseline, and the default frame height cut
+            // them off.
+            const float chatInputPadY = tune(4.0f);
+            const float inputRowH = ImGui::GetFrameHeight() + chatInputPadY * 2.0f;
             const float bottomReserve = inputRowH + ImGui::GetStyle().ItemSpacing.y + tune(6.0f);
             if (chatAppearing) {
                 focusChatInput = true;
@@ -1863,15 +1992,30 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
             const float bubbleRounding = 12.0f;
             const float bubbleSpacing = 0.60f * chatU;
             const float scrollSlack = std::max(4.0f, chatU * 0.5f);
-            const bool wasAtBottom =
-                ImGui::GetScrollY() >= (ImGui::GetScrollMaxY() - scrollSlack);
-            bool scrollToBottom = false;
-            if (forceChatScroll) {
-                scrollToBottom = true;
-                forceChatScroll = false;
-            } else if (app.chat.size() != lastChatCount && wasAtBottom) {
-                scrollToBottom = true;
+            // Sticky-bottom follow. While enabled we pin to the bottom every
+            // frame, so new messages are always visible no matter how long the
+            // history gets. Scrolling up hands control back to the user;
+            // returning to the bottom resumes following.
+            //
+            // The old "was at bottom when a message arrived" test was fragile:
+            // growing content moves the bottom, so a single missed frame left
+            // follow permanently off and new messages went unseen.
+            static bool chatFollowBottom = true;
+            static float chatPrevScrollMax = 0.0f;
+            const float scrollNow = ImGui::GetScrollY();
+            const float scrollMaxNow = ImGui::GetScrollMaxY();
+            if (chatFollowBottom && scrollNow < chatPrevScrollMax - scrollSlack) {
+                // We pinned to chatPrevScrollMax last frame, so anything below
+                // that is the user scrolling, not content growth.
+                chatFollowBottom = false;
             }
+            if (!chatFollowBottom && scrollNow >= scrollMaxNow - scrollSlack)
+                chatFollowBottom = true;
+            if (forceChatScroll) {
+                chatFollowBottom = true; // e.g. we just sent a message
+                forceChatScroll = false;
+            }
+            const bool wasAtBottom = chatFollowBottom;
             ImFont* textFont = fontChat ? fontChat : ImGui::GetFont();
             const float wrapBase = std::max(40.0f, maxBubbleW - bubblePad.x * 2.0f);
             const int wrapKey = static_cast<int>(std::round(wrapBase));
@@ -1987,9 +2131,65 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                                      std::max(0.0f, (availW - ImGui::CalcTextSize(hi2).x) * 0.5f));
                 ImGui::TextDisabled("%s", hi2);
             }
+            // Where the "new" divider goes, captured before chatSeenCount is
+            // advanced further down this frame.
+            const int unreadDividerIdx =
+                (chatUnreadCount > 0 && chatSeenCount < app.chat.size() && chatSeenCount > 0)
+                    ? static_cast<int>(chatSeenCount)
+                    : -1;
             for (int i = 0; i < chatN; ++i) {
                 ChatLine& line = app.chat[static_cast<size_t>(i)];
                 ImGui::PushID(i);
+                if (line.epochSec == 0)
+                    line.epochSec = static_cast<int64_t>(std::time(nullptr));
+                // Date/time divider: at the top of the log, after a long pause,
+                // or when the day rolls over. Centred and muted — it's metadata,
+                // not a headline.
+                bool showDayDivider = (i == 0);
+                if (!showDayDivider) {
+                    const int64_t prevEpoch = app.chat[static_cast<size_t>(i - 1)].epochSec;
+                    if (prevEpoch > 0) {
+                        if (line.epochSec - prevEpoch > 15 * 60) {
+                            showDayDivider = true;
+                        } else {
+                            const std::time_t a = static_cast<std::time_t>(prevEpoch);
+                            const std::time_t b = static_cast<std::time_t>(line.epochSec);
+                            std::tm at{};
+                            std::tm bt{};
+                            localtime_s(&at, &a);
+                            localtime_s(&bt, &b);
+                            showDayDivider = (at.tm_yday != bt.tm_yday || at.tm_year != bt.tm_year);
+                        }
+                    }
+                }
+                if (showDayDivider) {
+                    const std::string dayLabel = ChatDayLabel(line.epochSec);
+                    const ImVec2 dlSize = ImGui::CalcTextSize(dayLabel.c_str());
+                    const ImVec2 dlPos = ImGui::GetCursorScreenPos();
+                    const float dlW = ImGui::GetContentRegionAvail().x;
+                    ImVec4 dlCol = ImGui::GetStyle().Colors[ImGuiCol_TextDisabled];
+                    dlCol.w *= 0.75f;
+                    drawList->AddText(ImVec2(roundPixel(dlPos.x + (dlW - dlSize.x) * 0.5f),
+                                             roundPixel(dlPos.y + chatU * 0.30f)),
+                                      ImGui::ColorConvertFloat4ToU32(dlCol), dayLabel.c_str());
+                    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dlSize.y + chatU * 0.70f);
+                }
+                // Thin "new" rule marking the first unseen message.
+                if (i == unreadDividerIdx) {
+                    const ImVec2 dPos = ImGui::GetCursorScreenPos();
+                    const float dW = ImGui::GetContentRegionAvail().x;
+                    const float dY = dPos.y + roundPixel(chatU * 0.45f);
+                    ImVec4 dCol = ImGui::GetStyle().Colors[ImGuiCol_CheckMark];
+                    dCol.w = 0.55f;
+                    const ImU32 dU32 = ImGui::ColorConvertFloat4ToU32(dCol);
+                    const char* dLabel = "new";
+                    const ImVec2 dSize = ImGui::CalcTextSize(dLabel);
+                    const float gap = chatU * 0.5f;
+                    const float rightStart = dPos.x + dW - dSize.x - gap;
+                    drawList->AddLine(ImVec2(dPos.x, dY), ImVec2(rightStart - gap, dY), dU32, 1.0f);
+                    drawList->AddText(ImVec2(rightStart, dY - dSize.y * 0.5f), dU32, dLabel);
+                    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + chatU * 0.9f);
+                }
                 const bool isMine = (line.who == "You") ||
                                     (app.nickname[0] != '\0' && line.who == app.nickname);
                 const bool isSystem = isSystemLine(line);
@@ -2034,9 +2234,13 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                                       ImGui::ColorConvertFloat4ToU32(
                                           ImVec4(0.05f, 0.06f, 0.08f, 0.95f * appear)),
                                       initial.c_str());
+                    // Name in the sender's avatar hue (muted), so multi-peer chats
+                    // scan by colour without adding any extra chrome.
+                    ImVec4 nameCol = senderColor(line.who);
+                    nameCol.w = 0.80f * appear;
                     drawList->AddText(ImVec2(roundPixel(nameScreen.x + avatarD + chatU * 0.5f),
                                              roundPixel(nameScreen.y + rise)),
-                                      ImGui::GetColorU32(ImGuiCol_TextDisabled), line.who.c_str());
+                                      ImGui::ColorConvertFloat4ToU32(nameCol), line.who.c_str());
                     headerH = nameGapH;
                 }
 
@@ -2194,19 +2398,10 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                 drawList->AddRectFilled(bubbleMin, bubbleMax,
                                         ImGui::ColorConvertFloat4ToU32(fillCol),
                                         bubbleRounding, bubbleCorners(isMine, groupEnd));
-                if (isMine && bubbleSize.x > bubbleRounding * 2.0f + 2.0f) {
-                    // Subtle two-tone sheen: a soft highlight that fades down the top
-                    // half. Inset by the corner radius so it never crosses the rounding.
-                    const ImU32 sheenTop = ImGui::ColorConvertFloat4ToU32(
-                        ImVec4(1.0f, 1.0f, 1.0f, 0.10f * appear));
-                    const ImU32 sheenBot = ImGui::ColorConvertFloat4ToU32(
-                        ImVec4(1.0f, 1.0f, 1.0f, 0.0f));
-                    drawList->AddRectFilledMultiColor(
-                        ImVec2(bubbleMin.x + bubbleRounding, bubbleMin.y + 1.0f),
-                        ImVec2(bubbleMax.x - bubbleRounding,
-                               bubbleMin.y + bubbleSize.y * 0.55f),
-                        sheenTop, sheenTop, sheenBot, sheenBot);
-                }
+                // No gradient sheen: ImGui's multi-colour rect can't be rounded, so
+                // any highlight has to be inset past the corner radius — which left
+                // the rounded end-caps visibly darker than the middle. A single
+                // uniform fill keeps the bubble one flat colour.
 
                 const ImVec2 textMin(roundPixel(bubbleMin.x + bubblePad.x),
                                      roundPixel(bubbleMin.y + bubblePad.y));
@@ -2227,7 +2422,95 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                     ImGui::PopTextWrapPos();
                 }
 
-                float nextY = roundPixel(startPos.y + headerH + bubbleSize.y + endSpacing);
+                // Inline action chips: video timestamps seek the session, links
+                // open in the browser, media links can be streamed together.
+                // Deliberately tiny and quiet so they don't pull focus mid-film.
+                float chipsH = 0.0f;
+                ScanChatInline(line);
+                if (!line.inlineStamps.empty() || !line.inlineLinks.empty()) {
+                    const ImVec2 chipPad(chatU * 0.5f, chatU * 0.18f);
+                    const float chipGap = chatU * 0.35f;
+                    const float chipTextH = ImGui::GetTextLineHeight();
+                    const float chipH = chipTextH + chipPad.y * 2.0f;
+                    float chipX = bubblePos.x;
+                    const float chipY = startPos.y + headerH + bubbleSize.y + roundPixel(chatU * 0.25f);
+                    // Right-align my own row so chips hug the same edge as the bubble.
+                    float totalW = 0.0f;
+                    struct Chip { std::string label; int kind; int idx; }; // 0=stamp 1=open 2=stream
+                    std::vector<Chip> chips;
+                    for (size_t si = 0; si < line.inlineStamps.size(); ++si)
+                        chips.push_back({format_time(line.inlineStamps[si]), 0, static_cast<int>(si)});
+                    for (size_t li = 0; li < line.inlineLinks.size(); ++li) {
+                        chips.push_back({"Open link", 1, static_cast<int>(li)});
+                        if (LooksLikeMediaUrl(line.inlineLinks[li]))
+                            chips.push_back({"Stream", 2, static_cast<int>(li)});
+                    }
+                    for (const auto& c : chips)
+                        totalW += ImGui::CalcTextSize(c.label.c_str()).x + chipPad.x * 2.0f + chipGap;
+                    if (totalW > 0.0f)
+                        totalW -= chipGap;
+                    if (isMine)
+                        chipX = std::max(0.0f, bubblePos.x + bubbleSize.x - totalW);
+                    for (size_t ci = 0; ci < chips.size(); ++ci) {
+                        const std::string& label = chips[ci].label;
+                        const int kind = chips[ci].kind;
+                        const int dataIdx = chips[ci].idx;
+                        const float w = ImGui::CalcTextSize(label.c_str()).x + chipPad.x * 2.0f;
+                        ImGui::SetCursorPos(ImVec2(chipX, chipY + rise));
+                        ImGui::PushID(static_cast<int>(ci));
+                        const bool clicked = ImGui::InvisibleButton("##chip", ImVec2(w, chipH));
+                        const bool hov = ImGui::IsItemHovered();
+                        const ImVec2 cMin = ImGui::GetItemRectMin();
+                        const ImVec2 cMax = ImGui::GetItemRectMax();
+                        ImVec4 chipCol = ImGui::GetStyle().Colors[ImGuiCol_CheckMark];
+                        chipCol.w = (hov ? 0.22f : 0.10f) * appear;
+                        drawList->AddRectFilled(cMin, cMax,
+                                                ImGui::ColorConvertFloat4ToU32(chipCol),
+                                                chipH * 0.5f);
+                        ImVec4 chipText = ImGui::GetStyle().Colors[ImGuiCol_CheckMark];
+                        chipText.w = (hov ? 1.0f : 0.85f) * appear;
+                        drawList->AddText(ImVec2(cMin.x + chipPad.x, cMin.y + chipPad.y),
+                                          ImGui::ColorConvertFloat4ToU32(chipText), label.c_str());
+                        if (hov) {
+                            if (kind == 0)
+                                StyledTooltip("Jump everyone here");
+                            else if (kind == 1)
+                                StyledTooltip(line.inlineLinks[static_cast<size_t>(dataIdx)].c_str());
+                            else
+                                StyledTooltip("Watch this together");
+                        }
+                        if (clicked) {
+                            if (kind == 0 && ctx.seekToTime)
+                                ctx.seekToTime(line.inlineStamps[static_cast<size_t>(dataIdx)]);
+                            else if (kind == 1 && ctx.openUrl)
+                                ctx.openUrl(line.inlineLinks[static_cast<size_t>(dataIdx)]);
+                            else if (kind == 2 && ctx.openStreamUrl)
+                                ctx.openStreamUrl(line.inlineLinks[static_cast<size_t>(dataIdx)]);
+                        }
+                        ImGui::PopID();
+                        chipX += w + chipGap;
+                    }
+                    chipsH = chipH + roundPixel(chatU * 0.25f);
+                }
+
+                // Always-visible timestamp on the last message of a group (it was
+                // hover-only before). Muted and small so it reads as metadata.
+                float stampH = 0.0f;
+                if (groupEnd && !line.time.empty()) {
+                    const ImVec2 tSize = ImGui::CalcTextSize(line.time.c_str());
+                    const float tX = isMine ? (bubblePos.x + bubbleSize.x - tSize.x)
+                                            : bubblePos.x;
+                    const float tY = startPos.y + headerH + bubbleSize.y + chipsH +
+                                     roundPixel(chatU * 0.12f);
+                    ImVec4 tCol = ImGui::GetStyle().Colors[ImGuiCol_TextDisabled];
+                    tCol.w *= 0.75f * appear;
+                    drawList->AddText(ImVec2(roundPixel(cursorScreen.x + tX - startPos.x),
+                                             roundPixel(cursorScreen.y + tY - startPos.y + rise)),
+                                      ImGui::ColorConvertFloat4ToU32(tCol), line.time.c_str());
+                    stampH = tSize.y + roundPixel(chatU * 0.12f);
+                }
+
+                float nextY = roundPixel(startPos.y + headerH + bubbleSize.y + chipsH + stampH + endSpacing);
                 if (isMine && line.status == ChatLineStatus::Failed) {
                     const char* statusText = chatStatusText(line.status);
                     if (statusText[0] != '\0') {
@@ -2247,8 +2530,7 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                 ImGui::PopID();
             }
             chatHistoryStamped = true;
-            const bool showNewChatIndicator =
-                chatUnreadCount > 0 && !scrollToBottom && pendingChatScrollFrames <= 0 && !wasAtBottom;
+            const bool showNewChatIndicator = chatUnreadCount > 0 && !chatFollowBottom;
             if (showNewChatIndicator) {
                 char label[32]{};
                 if (chatUnreadCount > 99)
@@ -2266,27 +2548,28 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.00f, 0.34f, 0.25f, 0.96f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.80f, 0.18f, 0.14f, 0.98f));
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, btnSize.y * 0.5f);
-                if (ImGui::Button(label, btnSize)) {
-                    scrollToBottom = true;
-                    pendingChatScrollFrames = 2;
-                }
+                if (ImGui::Button(label, btnSize))
+                    chatFollowBottom = true;
                 ImGui::PopStyleVar();
                 ImGui::PopStyleColor(3);
             }
-            if (scrollToBottom)
-                pendingChatScrollFrames = std::max(pendingChatScrollFrames, 2);
-            if (pendingChatScrollFrames > 0) {
+            // Pin after the content is laid out, so this frame's new messages
+            // are included in the scroll extent.
+            if (chatFollowBottom) {
                 ImGui::SetScrollY(ImGui::GetScrollMaxY());
-                --pendingChatScrollFrames;
-                chatSeenCount = app.chat.size();
-            } else if (ImGui::GetScrollY() >= (ImGui::GetScrollMaxY() - scrollSlack)) {
                 chatSeenCount = app.chat.size();
             }
+            chatPrevScrollMax = ImGui::GetScrollMaxY();
             ImGui::EndChild();
             lastChatCount = app.chat.size();
 
             const float sendW = ImGui::CalcTextSize("Send").x + ImGui::GetStyle().FramePadding.x * 2.0f;
             const float inputW = std::max(80.0f, ImGui::GetContentRegionAvail().x - sendW - ImGui::GetStyle().ItemSpacing.x);
+            // Taller frame for the input row (and the Send button, so they stay
+            // aligned) — see chatInputPadY above.
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                                ImVec2(ImGui::GetStyle().FramePadding.x,
+                                       ImGui::GetStyle().FramePadding.y + chatInputPadY));
             ImGui::SetNextItemWidth(inputW);
             if (focusChatInput) {
                 ImGui::SetKeyboardFocusHere();
@@ -2349,7 +2632,9 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                                                           inputTextColor, next, DWRITE_WORD_WRAPPING_NO_WRAP,
                                                           &caretX, &caretY, &caretH, chatInputCursor.cursor);
                     if (rendered && next.size.y > targetInputH && inputFontSize > 1.0f) {
-                        const float minScale = 0.85f;
+                        // Allow a deeper shrink than before: fitting the glyphs is
+                        // better than clipping them.
+                        const float minScale = 0.70f;
                         const float scale = std::max(minScale,
                                                      (targetInputH - 1.0f) / next.size.y);
                         const float scaledFont = std::max(1.0f, inputFontSize * scale);
@@ -2393,7 +2678,11 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                         scrollX = std::min(maxScroll, std::max(0.0f, chatInputCaretX - innerW + 1.0f));
                     }
                     const float textY = textMin.y + std::max(0.0f, (innerH - chatInputTex.size.y) * 0.5f);
-                    ImGui::PushClipRect(textMin, ImVec2(textMin.x + innerW, textMin.y + innerH), true);
+                    // Clip to the full frame vertically (not the padded inner box)
+                    // so Persian descenders can use the frame padding instead of
+                    // being sliced off.
+                    ImGui::PushClipRect(ImVec2(textMin.x, inputMin.y + 1.0f),
+                                        ImVec2(textMin.x + innerW, inputMax.y - 1.0f), true);
                     const ImVec2 texMin(textMin.x - scrollX, textY);
                     const ImVec2 texMax(texMin.x + chatInputTex.size.x, texMin.y + chatInputTex.size.y);
                     draw->AddImage((ImTextureID)chatInputTex.srv, texMin, texMax);
@@ -2416,6 +2705,7 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
             bool sendNow = sendOnEnter;
             if (ImGui::Button("Send"))
                 sendNow = true;
+            ImGui::PopStyleVar(); // input-row FramePadding
             if (sendNow) {
                 if (app.chatInput[0] != '\0') {
                     const std::string who = app.nickname[0] == '\0' ? "You" : app.nickname;
@@ -2426,7 +2716,9 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                     line.time = ChatTimestamp();
                     line.kind = ChatLineKind::Text;
                     line.status = ChatLineStatus::Sending;
-                    const bool sent = session.sendChatMessage(textToSend);
+                    std::string sentId;
+                    const bool sent = session.sendChatMessage(textToSend, &sentId);
+                    line.msgId = sentId;
                     line.status = sent ? ChatLineStatus::Sent : ChatLineStatus::Failed;
                     app.chat.push_back(std::move(line));
                     if (app.chat.size() > 200)

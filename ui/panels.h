@@ -74,6 +74,11 @@ struct PanelContext {
 
     // Open a URL in the user's default browser (used by the About section).
     std::function<void(const std::string&)> openUrl;
+    // Play a URL as a network stream (chat "Stream" chips on media links).
+    std::function<void(const std::string&)> openStreamUrl;
+    // Seek the session to an absolute time (chat timestamp chips). Guests send
+    // an intent, so a chip click moves everyone.
+    std::function<void(double)> seekToTime;
     // Builds the syncplay:// invite deep link for the active session ("" if none).
     std::function<std::string()> buildInviteLink;
     // Load a local file as the current media (loadfile + local-file identity +

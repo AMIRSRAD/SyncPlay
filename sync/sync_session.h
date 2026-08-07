@@ -50,7 +50,8 @@ public:
     void requestSeek(double time);
     void requestSeekDelta(double delta);
     void requestSpeed(double speed);
-    bool sendChatMessage(const std::string& message);
+    // outId (optional) receives the generated message id.
+    bool sendChatMessage(const std::string& message, std::string* outId = nullptr);
     // Ephemeral emoji reaction, relayed to every peer in the session.
     bool sendReaction(const std::string& emoji);
     // Host shares a network stream URL with the session; guests get a consent
@@ -86,7 +87,11 @@ public:
     std::string statusText() const;
     std::string hintText() const;
 
-    using ChatCallback = std::function<void(const std::string&)>;
+    // sender/id are empty for legacy peers and internal FILE| notices; the
+    // receiver falls back to parsing "nick: text" out of `text` in that case.
+    using ChatCallback = std::function<void(const std::string& sender,
+                                            const std::string& text,
+                                            const std::string& id)>;
     using ReactionCallback = std::function<void(const std::string&)>;
     using OpenUrlCallback = std::function<void(const std::string&)>;
     using ActionCallback = std::function<void(const std::string&)>;
@@ -124,7 +129,8 @@ private:
     void onShareSendTick();
     void failIncomingShare(const std::string& id);
 
-    void dispatchChat(const std::string& message);
+    void dispatchChat(const std::string& sender, const std::string& text,
+                      const std::string& id);
     void dispatchAction(const std::string& message);
     void dispatchStatus();
     void updateStatus();

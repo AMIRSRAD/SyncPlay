@@ -17,7 +17,11 @@ public:
     using RelayStateCallback = std::function<void(double time, bool playing, double speed,
                                                   uint64_t seq, double hostLatency)>;
     using RelayFileCallback = std::function<void(int64_t size, double duration, const std::string& hash)>;
-    using RelayChatCallback = std::function<void(const std::string& text)>;
+    // sender/id are empty on messages from peers running an older build; the
+    // receiver then falls back to parsing the legacy "nick: text" form.
+    using RelayChatCallback = std::function<void(const std::string& sender,
+                                                 const std::string& text,
+                                                 const std::string& id)>;
     using RelayReactionCallback = std::function<void(const std::string& emoji)>;
     using RelayOpenUrlCallback = std::function<void(const std::string& url)>;
     using RelayIntentCallback = std::function<void(const std::string& action, double value)>;
@@ -53,7 +57,8 @@ public:
     // Smoothed RTT to the relay server in seconds; 0 until the first pong.
     double rttSeconds() const;
     void sendRelayFile(int64_t size, double duration, const std::string& hash);
-    void sendRelayChat(const std::string& text);
+    void sendRelayChat(const std::string& sender, const std::string& text,
+                       const std::string& id);
     void sendRelayReaction(const std::string& emoji);
     void sendRelayOpenUrl(const std::string& url);
     void sendRelayIntent(const std::string& action, double value);

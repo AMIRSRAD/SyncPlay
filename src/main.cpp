@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <chrono>
 #include <cfloat>
 #include <cmath>
@@ -296,13 +297,60 @@ bool RenderChatTextTexture(const std::wstring& text, float wrapWidth, float font
                                                format.Get(), maxWidth, 4096.0f, &layout)))
         return false;
 
+    // Font fallback. The base family (Segoe UI) covers Latin; Arabic-script text
+    // (Persian/Arabic/Urdu) is mapped to the nicest face actually installed, then
+    // chained to the system fallback for everything else. Built once and cached.
     ComPtr<IDWriteFactory2> dwriteFactory2;
     if (SUCCEEDED(dwriteFactory.As(&dwriteFactory2))) {
         ComPtr<IDWriteTextFormat1> format1;
         if (SUCCEEDED(format.As(&format1))) {
-            ComPtr<IDWriteFontFallback> fallback;
-            if (SUCCEEDED(dwriteFactory2->GetSystemFontFallback(&fallback)) && fallback)
-                format1->SetFontFallback(fallback.Get());
+            static ComPtr<IDWriteFontFallback> cachedFallback;
+            static bool fallbackBuilt = false;
+            if (!fallbackBuilt) {
+                fallbackBuilt = true;
+                ComPtr<IDWriteFontFallback> systemFallback;
+                dwriteFactory2->GetSystemFontFallback(&systemFallback);
+                // Preference order: purpose-built Persian faces first (users who
+                // install Vazirmatn/IRANSans get them automatically), then the
+                // most legible Windows-shipped Persian face, then Segoe UI.
+                static const wchar_t* kPersianFamilies[] = {
+                    L"Vazirmatn", L"Vazir", L"IRANSans", L"IRANYekan", L"Sahel",
+                    L"Shabnam", L"Dubai", L"Tahoma", L"Segoe UI"
+                };
+                ComPtr<IDWriteFontCollection> systemFonts;
+                dwriteFactory->GetSystemFontCollection(&systemFonts, FALSE);
+                const wchar_t* chosen = nullptr;
+                if (systemFonts) {
+                    for (const wchar_t* fam : kPersianFamilies) {
+                        UINT32 idx = 0;
+                        BOOL exists = FALSE;
+                        if (SUCCEEDED(systemFonts->FindFamilyName(fam, &idx, &exists)) && exists) {
+                            chosen = fam;
+                            break;
+                        }
+                    }
+                }
+                ComPtr<IDWriteFontFallbackBuilder> builder;
+                if (chosen && SUCCEEDED(dwriteFactory2->CreateFontFallbackBuilder(&builder)) && builder) {
+                    // Arabic, Arabic Supplement/Extended, presentation forms.
+                    const DWRITE_UNICODE_RANGE ranges[] = {
+                        {0x0600, 0x06FF}, {0x0750, 0x077F}, {0x08A0, 0x08FF},
+                        {0xFB50, 0xFDFF}, {0xFE70, 0xFEFF},
+                    };
+                    const wchar_t* targets[] = {chosen};
+                    builder->AddMapping(ranges, static_cast<UINT32>(std::size(ranges)),
+                                        targets, 1, nullptr, nullptr, nullptr, 1.0f);
+                    if (systemFallback)
+                        builder->AddMappings(systemFallback.Get());
+                    builder->CreateFontFallback(&cachedFallback);
+                    LogInfo("text") << "Arabic-script font: "
+                                    << Utf8FromWide(chosen) << std::endl;
+                }
+                if (!cachedFallback)
+                    cachedFallback = systemFallback;
+            }
+            if (cachedFallback)
+                format1->SetFontFallback(cachedFallback.Get());
         }
     }
 
@@ -680,7 +728,12 @@ static bool RegisterOpenWith(const std::wstring& exePath, const std::wstring& ic
         ok &= SetRegistryValueString(HKEY_CURRENT_USER, supportedTypes, ext, L"");
     }
 
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    // Tell the shell associations changed — on a background thread, because this
+    // broadcast waits on other processes and a busy Explorer would otherwise
+    // stall start-up (and blank the window) for as long as it takes.
+    std::thread([]() {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    }).detach();
     return ok;
 }
 
@@ -775,6 +828,42 @@ std::string UrlEncodeComponent(const std::string& in) {
         }
     }
     return out;
+}
+
+bool IsNetworkUrl(const std::string& p) {
+    return p.find("://") != std::string::npos && p.rfind("file://", 0) != 0;
+}
+
+// Host part of a URL ("http://a.b/c" -> "a.b"), for display only.
+std::string UrlHost(const std::string& url) {
+    const size_t schemeEnd = url.find("://");
+    if (schemeEnd == std::string::npos)
+        return {};
+    const size_t hostStart = schemeEnd + 3;
+    const size_t hostEnd = url.find_first_of("/:?#", hostStart);
+    return url.substr(hostStart,
+                      hostEnd == std::string::npos ? std::string::npos : hostEnd - hostStart);
+}
+
+// Display title for either a local path or a stream URL (last URL segment,
+// query/fragment and extension stripped, percent-decoded).
+std::string PrettyMediaTitle(const std::string& p) {
+    if (!IsNetworkUrl(p))
+        return Utf8FromWide(std::filesystem::path(WideFromUtf8(p)).stem().wstring());
+    std::string s = p;
+    const size_t cut = s.find_first_of("?#");
+    if (cut != std::string::npos)
+        s.resize(cut);
+    while (!s.empty() && s.back() == '/')
+        s.pop_back();
+    const size_t slash = s.find_last_of('/');
+    if (slash != std::string::npos)
+        s = s.substr(slash + 1);
+    s = UrlDecodeComponent(s);
+    const size_t dot = s.find_last_of('.');
+    if (dot != std::string::npos && dot > 0 && s.size() - dot <= 5)
+        s.resize(dot);
+    return s.empty() ? UrlHost(p) : s;
 }
 
 // Parse "syncplay://join?url=...&code=..." (accepts an optional trailing slash
@@ -984,8 +1073,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         }
     }
 
-    ShowWindow(g_hWnd, SW_SHOWDEFAULT);
-    UpdateWindow(g_hWnd);
+    // Deliberately NOT shown yet. Everything below (font atlas, mpv init, D3D
+    // resources) runs on this thread, and if any of it is slow — a cold disk, an
+    // antivirus scanning libmpv-2.dll, a sluggish driver — Windows decides the
+    // window is unresponsive and covers it with a blank white ghost until we
+    // finally paint. Revealing the window only once the first frame is on screen
+    // makes that impossible: it either isn't there yet, or it's fully drawn.
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -1274,6 +1367,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     }
     mpv_set_option_string(mpv, "keep-open", "yes");
     mpv_set_option_string(mpv, "cache", "yes");
+    // Network resilience for streams. Without these a dropped/idle connection
+    // blocks the demuxer forever: playback freezes and even play/pause stops
+    // responding, with no recovery short of restarting the app.
+    //   network-timeout : abort a read that stalls, instead of blocking forever.
+    //                     Kept generous so genuinely slow servers still open.
+    //   stream-lavf-o   : ffmpeg's HTTP auto-reconnect — transparently re-issues
+    //                     a ranged GET and resumes after a transient drop.
+    mpv_set_option_string(mpv, "network-timeout", "30");
+    mpv_set_option_string(mpv, "stream-lavf-o",
+                          "reconnect=1,reconnect_streamed=1,"
+                          "reconnect_on_network_error=1,reconnect_delay_max=15");
     if (mpv_initialize(mpv) < 0) {
         mpv_terminate_destroy(mpv);
         CleanupDeviceD3D();
@@ -1423,7 +1527,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         pendingSessionUrl = url;
     });
 
-    session.setChatCallback([&app](const std::string& text) {
+    session.setChatCallback([&app](const std::string& sender, const std::string& text,
+                                   const std::string& id) {
         const std::string stamp = ChatTimestamp();
         if (text.rfind("FILE|", 0) == 0) {
             std::string sender = "Peer";
@@ -1465,7 +1570,34 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                 app.chat.push_back({"Peer", text, stamp});
             }
         } else {
-            app.chat.push_back({"Peer", text, stamp});
+            ChatLine line;
+            line.time = stamp;
+            line.msgId = id;
+            if (!sender.empty()) {
+                // Structured protocol: real sender identity per peer, so a
+                // session with several guests attributes every message
+                // correctly (names, avatars, grouping).
+                line.who = sender;
+                line.text = text;
+            } else {
+                // Legacy peer: sender was glued into the text as "nick: text".
+                const size_t sep = text.find(": ");
+                if (sep != std::string::npos && sep > 0 && sep < 64) {
+                    line.who = text.substr(0, sep);
+                    line.text = text.substr(sep + 2);
+                } else {
+                    line.who = "Peer";
+                    line.text = text;
+                }
+            }
+            app.chat.push_back(std::move(line));
+            // Quiet attention cue: flash the taskbar button when a message lands
+            // while SyncPlay is in the background. No sound, no popup.
+            if (GetForegroundWindow() != g_hWnd) {
+                FLASHWINFO fi{sizeof(FLASHWINFO), g_hWnd,
+                              FLASHW_TRAY | FLASHW_TIMERNOFG, 3, 0};
+                FlashWindowEx(&fi);
+            }
         }
         TrimChatHistory(app);
         app.dirty = true;
@@ -1569,6 +1701,19 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     // True from a network-URL loadfile until mpv reports loaded/failed; drives
     // the "Connecting stream..." indicator (slow hosts can take a minute).
     bool streamOpening = false;
+
+    // Network-stream auto-recovery. ffmpeg reconnects transient drops on its own
+    // (see stream-lavf-o above); this is the backstop for the cases it can't fix:
+    // a hard error, a premature EOF, or a connection that goes silent forever.
+    std::string streamUrl;            // set when the loaded media is a URL
+    double streamResumePos = 0.0;     // last healthy position, restored on reload
+    double streamPendingSeek = -1.0;  // seek here once the reload finishes
+    double streamLastPos = -1.0;      // stall detection: last observed position
+    double streamLastAdvance = 0.0;   // ImGui time when the position last moved
+    double streamRetryAt = -1.0;      // scheduled reconnect time (ImGui time)
+    int streamRetries = 0;            // consecutive failed attempts
+    bool streamReconnecting = false;  // a reconnect is scheduled or in flight
+    bool streamGaveUp = false;        // retry budget spent; play/retry re-arms it
     float scrubPos = 0.0f;
     double lastScrubSyncValue = -1.0;
     auto lastScrubSyncSend = std::chrono::steady_clock::now();
@@ -1649,18 +1794,63 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         }
     };
 
-    // Play a network stream URL; when hosting a session, share it so guests can
-    // watch the same source without any file transfer.
-    auto openNetworkUrl = [&](const std::string& url) {
-        if (url.empty())
-            return;
+    // Load (or re-load) a stream URL, optionally resuming at a position. Used by
+    // both the user-facing open and the automatic reconnect, so recovery never
+    // re-broadcasts the URL to session guests (that would re-prompt them).
+    auto loadStreamUrl = [&](const std::string& url, double resumeAt) {
         const char* cmd[] = { "loadfile", url.c_str(), nullptr };
         mpv_command(mpv, cmd);
         setLocalFileUtf8(url);
         resetScrubState();
         streamOpening = true;
+        streamUrl = url;
+        streamPendingSeek = resumeAt;
+        streamLastPos = -1.0;
+        streamLastAdvance = ImGui::GetTime();
+    };
+
+    // Play a network stream URL; when hosting a session, share it so guests can
+    // watch the same source without any file transfer.
+    auto openNetworkUrl = [&](const std::string& url) {
+        if (url.empty())
+            return;
+        streamRetries = 0;
+        streamReconnecting = false;
+        streamGaveUp = false;
+        streamRetryAt = -1.0;
+        streamResumePos = 0.0;
+        loadStreamUrl(url, -1.0);
         app.events.push_back({"Opening stream", 2.5f});
         session.shareOpenUrl(url);
+    };
+
+    // Queue a reconnect attempt with exponential backoff. `immediate` skips the
+    // wait and resets the budget (used by the manual retry on the play button).
+    auto reconnectStream = [&](const char* reason, bool immediate) {
+        if (streamUrl.empty())
+            return;
+        if (immediate) {
+            streamRetries = 0;
+            streamGaveUp = false;
+        } else if (streamReconnecting || streamGaveUp) {
+            return; // already scheduled, or the budget is spent
+        }
+        constexpr int kMaxRetries = 5;
+        if (streamRetries >= kMaxRetries) {
+            streamGaveUp = true;
+            streamReconnecting = false;
+            app.events.push_back({"Stream lost - press play to retry", 6.0f});
+            LogWarn("stream") << "Giving up after " << streamRetries
+                              << " attempts (" << reason << ")" << std::endl;
+            return;
+        }
+        ++streamRetries;
+        streamReconnecting = true;
+        const double backoff = immediate ? 0.0
+                                         : std::min(10.0, std::pow(2.0, streamRetries - 1));
+        streamRetryAt = ImGui::GetTime() + backoff;
+        LogWarn("stream") << "Reconnect " << streamRetries << " in " << backoff
+                          << "s (" << reason << ")" << std::endl;
     };
 
     auto playLocalFile = [&](const std::wstring& path) {
@@ -1764,6 +1954,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     };
 
     auto togglePlay = [&]() {
+        // A dead stream can't be un-paused — pressing play should retry it,
+        // which is what "it does nothing" felt like before.
+        if (!streamUrl.empty() && (streamGaveUp || streamReconnecting)) {
+            reconnectStream("manual retry", true);
+            app.events.push_back({"Reconnecting stream", 2.5f});
+            return;
+        }
         if (requestOnly()) {
             if (paused) {
                 session.requestPlay();
@@ -1939,6 +2136,19 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
             seekPillDelta = delta;
         seekPillAt = ImGui::GetTime();
     };
+    // Absolute seek used by chat timestamp chips: a guest sends an intent so the
+    // host moves the whole session, matching how the timeline behaves.
+    auto seekToAbsolute = [&](double target) {
+        const double t = std::max(0.0, target);
+        if (requestOnly()) {
+            session.requestSeek(t);
+            return;
+        }
+        double seek = t;
+        mpv_set_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &seek);
+        session.notifyLocalAction();
+    };
+
     auto seekBy = [&](double delta) {
         char seekToast[24];
         std::snprintf(seekToast, sizeof(seekToast), "%s%.0fs", delta >= 0.0 ? "+" : "-",
@@ -2116,9 +2326,28 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
             if (ev->event_id == MPV_EVENT_END_FILE) {
                 streamOpening = false;
                 const auto* ef = static_cast<const mpv_event_end_file*>(ev->data);
+                const bool isStream = !streamUrl.empty();
                 if (ef && ef->reason == MPV_END_FILE_REASON_ERROR) {
                     std::string why = mpv_error_string(ef->error);
-                    app.events.push_back({"Failed to open: " + why, 4.5f});
+                    if (isStream) {
+                        // Don't strand the user on a dead stream — retry.
+                        reconnectStream(why.c_str(), false);
+                        if (!streamGaveUp)
+                            app.events.push_back({"Stream error - reconnecting", 3.0f});
+                    } else {
+                        app.events.push_back({"Failed to open: " + why, 4.5f});
+                    }
+                } else if (ef && ef->reason == MPV_END_FILE_REASON_EOF && isStream) {
+                    // A stream that ends well before its duration was cut off, not
+                    // finished; treat it as a drop and resume where it stopped.
+                    const double endPos = mpv_get_double(mpv, "time-pos", 0.0);
+                    const double endDur = mpv_get_double(mpv, "duration", 0.0);
+                    if (endDur > 0.0 && endPos > 0.0 && endPos < endDur - 2.0) {
+                        streamResumePos = endPos;
+                        reconnectStream("premature EOF", false);
+                        if (!streamGaveUp)
+                            app.events.push_back({"Stream interrupted - reconnecting", 3.0f});
+                    }
                 }
             }
             if (ev->event_id == MPV_EVENT_FILE_LOADED) {
@@ -2126,13 +2355,41 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                 resetScrubState();
                 updateLocalFileFromMpv();
                 applySubtitleStyle(false);
+                // Track whether the loaded media is a network stream (any load
+                // path: dialog, paste, drop, playlist, session share).
+                char* loadedPath = mpv_get_property_string(mpv, "path");
+                const std::string loadedUtf8 = loadedPath ? loadedPath : "";
+                const bool loadedIsStream = loadedUtf8.find("://") != std::string::npos &&
+                                            loadedUtf8.rfind("file://", 0) != 0;
+                if (loadedIsStream) {
+                    streamUrl = loadedUtf8;
+                    streamReconnecting = false;
+                    streamRetryAt = -1.0;
+                    streamLastPos = -1.0;
+                    streamLastAdvance = ImGui::GetTime();
+                    // Restore the position we were cut off at.
+                    if (streamPendingSeek > 1.0) {
+                        const std::string target = std::to_string(streamPendingSeek);
+                        const char* seekCmd[] = {"seek", target.c_str(), "absolute", nullptr};
+                        mpv_command(mpv, seekCmd);
+                        app.events.push_back({"Resumed at " + format_time(streamPendingSeek), 2.5f});
+                    }
+                    streamPendingSeek = -1.0;
+                } else {
+                    // A local file took over; stop watching for stream stalls.
+                    streamUrl.clear();
+                    streamReconnecting = false;
+                    streamGaveUp = false;
+                    streamRetries = 0;
+                    streamRetryAt = -1.0;
+                    streamPendingSeek = -1.0;
+                }
                 // watch-later restored a saved position; let the user know.
                 const double resumedAt = mpv_get_double(mpv, "time-pos", 0.0);
-                if (resumedAt > 5.0)
+                if (resumedAt > 5.0 && !loadedIsStream)
                     app.events.push_back({"Resumed from " + format_time(resumedAt), 2.5f});
-                char* loadedPath = mpv_get_property_string(mpv, "path");
                 if (loadedPath) {
-                    updateRecentMedia(loadedPath, resumedAt, mpv_get_double(mpv, "duration", 0.0));
+                    updateRecentMedia(loadedUtf8, resumedAt, mpv_get_double(mpv, "duration", 0.0));
                     mpv_free(loadedPath);
                 }
             }
@@ -2143,6 +2400,33 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         double position = mpv_get_double(mpv, "time-pos", 0.0);
         const bool bufferingStall = mpv_get_flag(mpv, "paused-for-cache", false);
         const int64_t bufferPct = mpv_get_int64(mpv, "cache-buffering-state", 100);
+
+        // Stream watchdog: a connection can go silent without mpv ever reporting
+        // an error (playback simply freezes). If the position stops advancing
+        // while we believe we are playing, reload the URL at the last good spot.
+        if (!streamUrl.empty()) {
+            const double nowT = ImGui::GetTime();
+            if (streamLastPos < 0.0 || std::abs(position - streamLastPos) > 0.05) {
+                streamLastPos = position;
+                streamLastAdvance = nowT;
+                if (!streamReconnecting) {
+                    if (position > 0.5)
+                        streamResumePos = position; // last known-good position
+                    streamRetries = 0;              // healthy playback refills the budget
+                    streamGaveUp = false;
+                }
+            } else if (!paused && !streamReconnecting && !streamOpening && !scrubbing &&
+                       (nowT - streamLastAdvance) > 25.0) {
+                reconnectStream("stalled", false);
+                if (!streamGaveUp)
+                    app.events.push_back({"Stream stalled - reconnecting", 3.0f});
+            }
+            // Fire a scheduled reconnect once its backoff elapses.
+            if (streamReconnecting && streamRetryAt > 0.0 && nowT >= streamRetryAt) {
+                streamRetryAt = -1.0;
+                loadStreamUrl(streamUrl, streamResumePos);
+            }
+        }
 
         // Surface the background update-check result once, as a toast.
         {
@@ -2310,29 +2594,60 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         }
         // Idle "Continue watching" list, scanned up-front (every ~2s) because the
         // whole idle column centres itself based on how many cards will show.
-        static std::vector<size_t> idleResume;
+        // "Continue watching" candidates, filtered on a WORKER THREAD.
+        // std::filesystem::exists() blocks: an entry on an unreachable network
+        // share takes ~400 ms to time out, which froze the UI every rescan.
+        // The render loop now only ever reads the last published result.
+        struct IdleScanState {
+            std::mutex m;
+            std::vector<RecentMedia> results;
+            bool hasNew = false;
+            std::atomic<bool> running{false};
+        };
+        static IdleScanState idleScan;
+        static std::vector<RecentMedia> idleCards; // UI-thread copy
         static double lastIdleScan = -10.0;
         float idleShift = 0.0f;
         if (!hasMedia) {
             const double nowScan = ImGui::GetTime();
-            if (nowScan - lastIdleScan > 2.0) {
+            if (nowScan - lastIdleScan > 2.0 && !idleScan.running.load(std::memory_order_relaxed)) {
                 lastIdleScan = nowScan;
-                idleResume.clear();
-                for (size_t ri = 0; ri < app.recentMedia.size() && idleResume.size() < 4; ++ri) {
-                    const RecentMedia& r = app.recentMedia[ri];
-                    if (r.position < 30.0)
-                        continue; // barely started; not worth a card
-                    if (r.duration > 0.0 && r.position > r.duration * 0.97)
-                        continue; // effectively finished
-                    std::error_code ec;
-                    if (!std::filesystem::exists(std::filesystem::path(WideFromUtf8(r.path)), ec))
-                        continue;
-                    idleResume.push_back(ri);
+                idleScan.running.store(true, std::memory_order_relaxed);
+                std::vector<RecentMedia> snapshot(app.recentMedia.begin(), app.recentMedia.end());
+                std::thread([snapshot = std::move(snapshot)]() {
+                    std::vector<RecentMedia> out;
+                    for (const RecentMedia& r : snapshot) {
+                        if (out.size() >= 4)
+                            break;
+                        if (r.position < 30.0)
+                            continue; // barely started; not worth a card
+                        if (r.duration > 0.0 && r.position > r.duration * 0.97)
+                            continue; // effectively finished
+                        // Only local files can be checked for existence; a stream
+                        // URL is never a filesystem path.
+                        if (!IsNetworkUrl(r.path)) {
+                            std::error_code ec;
+                            if (!std::filesystem::exists(std::filesystem::path(WideFromUtf8(r.path)), ec))
+                                continue;
+                        }
+                        out.push_back(r);
+                    }
+                    std::lock_guard<std::mutex> lock(idleScan.m);
+                    idleScan.results = std::move(out);
+                    idleScan.hasNew = true;
+                    idleScan.running.store(false, std::memory_order_relaxed);
+                }).detach();
+            }
+            {
+                std::lock_guard<std::mutex> lock(idleScan.m);
+                if (idleScan.hasNew) {
+                    idleCards = idleScan.results;
+                    idleScan.hasNew = false;
                 }
             }
             // Column extents relative to the window centre with the base anchor:
             // icon top at -216, buttons bottom at +32, plus the cards block.
-            const int cardCount = static_cast<int>(idleResume.size());
+            const int cardCount = static_cast<int>(idleCards.size());
             const float topRel = -tune(216.0f);
             float bottomRel = tune(32.0f);
             if (cardCount > 0) {
@@ -2484,8 +2799,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
 
         // "Continue watching": resume cards on the idle screen (list scanned above,
         // where the column-centring shift is computed).
-        if (!hasMedia && uiFade > 0.01f && !app.recentMedia.empty()) {
-            if (!idleResume.empty()) {
+        if (!hasMedia && uiFade > 0.01f) {
+            if (!idleCards.empty()) {
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 ImFont* cardFont = fontChat ? fontChat : ImGui::GetFont();
                 const float cardW = std::min(tune(380.0f), static_cast<float>(ui_w) - tune(48.0f));
@@ -2498,12 +2813,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                 dl->AddText(ImVec2((static_cast<float>(ui_w) - cwSize.x) * 0.5f,
                                    cardY - cwSize.y - tune(10.0f)),
                             ImGui::GetColorU32(ImVec4(0.66f, 0.69f, 0.74f, 0.85f)), cwHeader);
-                for (size_t k = 0; k < idleResume.size(); ++k) {
-                    if (idleResume[k] >= app.recentMedia.size())
-                        continue;
+                for (size_t k = 0; k < idleCards.size(); ++k) {
                     if (cardY + cardH > static_cast<float>(ui_h) - tune(90.0f))
                         break; // keep clear of the control bar on short windows
-                    const RecentMedia& r = app.recentMedia[idleResume[k]];
+                    const RecentMedia& r = idleCards[k];
                     ImGui::SetCursorPos(ImVec2(cardX, cardY));
                     ImGui::PushID(static_cast<int>(k));
                     const bool cardClicked = ImGui::InvisibleButton("ResumeCard", ImVec2(cardW, cardH));
@@ -2520,8 +2833,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                     dl->AddRect(mn, mx, ImGui::GetColorU32(ImVec4(1, 1, 1, 0.10f)), tune(10.0f));
                     const float padX = tune(14.0f);
                     const std::wstring widePath = WideFromUtf8(r.path);
-                    const std::string title =
-                        Utf8FromWide(std::filesystem::path(widePath).stem().wstring());
+                    const bool cardIsStream = IsNetworkUrl(r.path);
+                    const std::string title = PrettyMediaTitle(r.path);
                     dl->PushClipRect(ImVec2(mn.x + padX, mn.y), ImVec2(mx.x - padX, mx.y), true);
                     dl->AddText(cardFont, cardFont->FontSize,
                                 ImVec2(mn.x + padX, mn.y + tune(8.0f)),
@@ -2532,8 +2845,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                         remain = format_time(std::max(0.0, r.duration - r.position)) + " left";
                     else
                         remain = "at " + format_time(r.position);
+                    // Streams show where they came from, so they're easy to tell
+                    // apart from local files at a glance.
+                    if (cardIsStream) {
+                        const std::string host = UrlHost(r.path);
+                        if (!host.empty())
+                            remain += "  -  " + host;
+                    }
+                    dl->PushClipRect(ImVec2(mn.x + padX, mn.y), ImVec2(mx.x - padX, mx.y), true);
                     dl->AddText(ImVec2(mn.x + padX, mn.y + tune(8.0f) + ImGui::GetTextLineHeight() + tune(2.0f)),
                                 ImGui::GetColorU32(ImVec4(0.66f, 0.69f, 0.74f, 0.9f)), remain.c_str());
+                    dl->PopClipRect();
                     // Accent progress bar near the card's bottom, with clear padding
                     // below so it doesn't hug the border.
                     const float barY = mx.y - tune(13.0f);
@@ -2549,11 +2871,22 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                                           ImVec2(mn.x + padX + barW * frac, barY + tune(3.0f)),
                                           ImGui::GetColorU32(ImGuiCol_CheckMark), tune(1.5f));
                     if (cardClicked) {
+                        // Copy first: r references app.recentMedia, which the load
+                        // paths below can rewrite.
                         const std::string pathUtf8 = r.path;
-                        const char* cmd[] = { "loadfile", pathUtf8.c_str(), nullptr };
-                        mpv_command(mpv, cmd);
-                        setLocalFileWide(widePath);
-                        resetScrubState();
+                        const double resumeAt = r.position;
+                        if (cardIsStream) {
+                            // Goes through the stream path so auto-reconnect is armed
+                            // and the URL is shared with session guests.
+                            openNetworkUrl(pathUtf8);
+                            if (resumeAt > 5.0)
+                                streamPendingSeek = resumeAt;
+                        } else {
+                            const char* cmd[] = { "loadfile", pathUtf8.c_str(), nullptr };
+                            mpv_command(mpv, cmd);
+                            setLocalFileWide(widePath);
+                            resetScrubState();
+                        }
                         lastIdleScan = -10.0; // list will reshuffle on load
                     }
                     ImGui::PopID();
@@ -2768,12 +3101,25 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
             lastHoverTop = hoverNow;
         if (hoverBottom)
             lastHoverBottom = hoverNow;
-        const bool keepTop = (hoverNow - lastHoverTop) <= 1.0;
-        const bool keepBottom = (hoverNow - lastHoverBottom) <= 1.0;
-        const bool anyHover = hoverTop || hoverBottom || keepTop || keepBottom;
+        // Any mouse movement over the video reveals the chrome (as every player
+        // does); it only hides again after a few seconds of stillness. Tracking
+        // just the bar strips made the bars vanish the moment the pointer moved
+        // away from them.
+        static double lastMouseMoveT = 0.0;
+        static ImVec2 lastMousePosSeen(-1.0f, -1.0f);
+        if (std::abs(io.MousePos.x - lastMousePosSeen.x) > 1.0f ||
+            std::abs(io.MousePos.y - lastMousePosSeen.y) > 1.0f) {
+            lastMousePosSeen = io.MousePos;
+            lastMouseMoveT = hoverNow;
+        }
+        const bool recentMouseMove = (hoverNow - lastMouseMoveT) <= 3.0;
+        const bool keepTop = (hoverNow - lastHoverTop) <= 2.5;
+        const bool keepBottom = (hoverNow - lastHoverBottom) <= 2.5;
+        const bool anyHover = hoverTop || hoverBottom || keepTop || keepBottom || recentMouseMove;
         const bool anyPopupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
-        const bool showTopBar = topBarFullscreenStyle ? (keepTop || hoverTop || keepBottom || hoverBottom)
-                                                      : (!g_fullscreen || keepTop || hoverTop);
+        const bool showTopBar = topBarFullscreenStyle
+                                    ? (keepTop || hoverTop || keepBottom || hoverBottom || recentMouseMove)
+                                    : (!g_fullscreen || keepTop || hoverTop || recentMouseMove);
         const bool showControls = !g_fullscreen || anyHover || scrubbing || anyPopupOpen;
         if (anyPopupOpen)
             uiHovered = true;
@@ -3870,6 +4216,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
             openFolder, browseShareFile,
             ICON_OPEN, ICON_CHAT, ICON_OVERLAY, ICON_SIDEBAR, ICON_REACT,
             openUrl,
+            openNetworkUrl,
+            seekToAbsolute,
             buildInviteLink,
             playLocalFile,
         };
@@ -4199,6 +4547,83 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         }
         ImGui::PopStyleVar(4);
 
+        // First run (or a cleared nickname): ask who they are, so chat messages
+        // and the session peer list have a name instead of "You".
+        static bool nicknamePromptDismissed = false;
+        if (app.nickname[0] == '\0' && !nicknamePromptDismissed) {
+            static char nickInput[sizeof(app.nickname)] = "";
+            static bool nickPrefilled = false;
+            if (!nickPrefilled) {
+                nickPrefilled = true;
+                // Suggest the Windows account name as a starting point.
+                wchar_t userName[64]{};
+                DWORD userLen = static_cast<DWORD>(std::size(userName));
+                if (GetUserNameW(userName, &userLen) && userName[0] != L'\0')
+                    std::snprintf(nickInput, sizeof(nickInput), "%s",
+                                  Utf8FromWide(userName).c_str());
+            }
+            const float dlgW = std::min(tune(430.0f), static_cast<float>(ui_w) - tune(48.0f));
+            ImGui::SetNextWindowPos(ImVec2(static_cast<float>(ui_w) * 0.5f,
+                                           static_cast<float>(ui_h) * 0.42f),
+                                    ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            ImGui::SetNextWindowSize(ImVec2(dlgW, 0.0f), ImGuiCond_Always);
+            ImGui::SetNextWindowBgAlpha(0.97f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, tune(12.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(tune(18.0f), tune(14.0f)));
+            ImGui::Begin("##NicknamePrompt", nullptr,
+                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_AlwaysAutoResize);
+            if (font22)
+                ImGui::PushFont(font22);
+            ImGui::TextUnformatted("Welcome to SyncPlay");
+            if (font22)
+                ImGui::PopFont();
+            ImGui::Separator();
+            ImGui::Spacing();
+            ImGui::TextUnformatted("What should we call you?");
+            ImGui::TextDisabled("Shown to others in chat and watch-party sessions.");
+            ImGui::Spacing();
+            static bool nickFocusPending = true;
+            if (nickFocusPending) {
+                ImGui::SetKeyboardFocusHere();
+                nickFocusPending = false;
+            }
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            const bool nickSubmit = ImGui::InputTextWithHint(
+                "##nickfield", "Your name", nickInput, sizeof(nickInput),
+                ImGuiInputTextFlags_EnterReturnsTrue);
+            std::string nickTrimmed = nickInput;
+            while (!nickTrimmed.empty() && nickTrimmed.front() == ' ')
+                nickTrimmed.erase(nickTrimmed.begin());
+            while (!nickTrimmed.empty() && nickTrimmed.back() == ' ')
+                nickTrimmed.pop_back();
+            const bool nickValid = !nickTrimmed.empty();
+            ImGui::Spacing();
+            const float btnW = tune(96.0f);
+            ImGui::SetCursorPosX(ImGui::GetWindowWidth() - btnW * 2.0f - tune(18.0f) - tune(8.0f));
+            if (!nickValid)
+                ImGui::BeginDisabled();
+            const bool nickSave = ImGui::Button("Save", ImVec2(btnW, 0.0f));
+            if (!nickValid)
+                ImGui::EndDisabled();
+            ImGui::SameLine();
+            const bool nickSkip = ImGui::Button("Skip", ImVec2(btnW, 0.0f));
+            if ((nickSubmit || nickSave) && nickValid) {
+                std::snprintf(app.nickname, sizeof(app.nickname), "%s", nickTrimmed.c_str());
+                session.setNickname(std::string(app.nickname));
+                app.dirty = true;
+                nicknamePromptDismissed = true;
+                app.events.push_back({"Hi, " + nickTrimmed, 2.5f});
+            }
+            if (nickSkip)
+                nicknamePromptDismissed = true;
+            if (ImGui::IsWindowHovered(hoverFlags))
+                uiHovered = true;
+            ImGui::End();
+            ImGui::PopStyleVar(2);
+        }
+
         if (showOpenUrlDialog) {
             static char urlInput[2048] = "";
             static bool urlFocusPending = true;
@@ -4499,10 +4924,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         // Stream status pill (top-centre): "Connecting" while a network URL is
         // being opened (slow hosts can take a minute of silence otherwise) and
         // "Buffering N%" during mid-play cache stalls.
-        if (streamOpening || (hasMedia && bufferingStall)) {
-            char stText[64];
-            if (streamOpening) {
-                const int dots = static_cast<int>(ImGui::GetTime() * 2.0) % 4;
+        if (streamOpening || streamReconnecting || streamGaveUp ||
+            (hasMedia && bufferingStall)) {
+            char stText[80];
+            const int dots = static_cast<int>(ImGui::GetTime() * 2.0) % 4;
+            if (streamGaveUp) {
+                std::snprintf(stText, sizeof(stText), "Stream lost - press play to retry");
+            } else if (streamReconnecting) {
+                std::snprintf(stText, sizeof(stText), "Reconnecting (%d/5)%.*s",
+                              streamRetries, dots, "...");
+            } else if (streamOpening) {
                 std::snprintf(stText, sizeof(stText), "Connecting stream%.*s", dots, "...");
             } else {
                 std::snprintf(stText, sizeof(stText), "Buffering %d%%",
@@ -4606,6 +5037,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         g_pSwapChain->Present(1, 0);
+
+        // Reveal the window now that there is a real frame in the swap chain
+        // (see the note at window creation: this is what prevents the blank
+        // white window during a slow start-up).
+        static bool windowRevealed = false;
+        if (!windowRevealed) {
+            windowRevealed = true;
+            ShowWindow(g_hWnd, SW_SHOWDEFAULT);
+            UpdateWindow(g_hWnd);
+            SetForegroundWindow(g_hWnd);
+        }
 
 
         static auto lastSave = std::chrono::steady_clock::now();

@@ -80,8 +80,10 @@ SyncSession::SyncSession(PlaybackController* player)
                                                    uint64_t seq, double hostLatency) {
         onRelayState(time, playing, speed, seq, hostLatency);
     });
-    m_signalingClient.setRelayChatCallback([this](const std::string& message) {
-        dispatchChat(message);
+    m_signalingClient.setRelayChatCallback([this](const std::string& sender,
+                                                  const std::string& text,
+                                                  const std::string& id) {
+        dispatchChat(sender, text, id);
     });
     m_signalingClient.setRelayReactionCallback([this](const std::string& emoji) {
         if (m_reactionCallback)
@@ -372,14 +374,21 @@ void SyncSession::requestSpeed(double speed) {
     sendControlIntent("speed", speed);
 }
 
-bool SyncSession::sendChatMessage(const std::string& message) {
+bool SyncSession::sendChatMessage(const std::string& message, std::string* outId) {
     const std::string trimmed = Trim(message);
     if (trimmed.empty())
         return false;
-    const std::string prefix = m_nickname.empty() ? std::string("You") : m_nickname;
+    const std::string sender = m_nickname.empty() ? std::string("Guest") : m_nickname;
     if (!m_signalingClient.isConnected() || !m_signalingClient.isJoined())
         return false;
-    m_signalingClient.sendRelayChat(prefix + ": " + trimmed);
+    // Message id: locally unique and stable across peers (sender + counter);
+    // keys the message for future reply/reaction features.
+    static uint64_t s_chatCounter = 0;
+    const std::string id = sender + "-" + std::to_string(++s_chatCounter) + "-" +
+                           std::to_string(m_localStateSeq);
+    if (outId)
+        *outId = id;
+    m_signalingClient.sendRelayChat(sender, trimmed, id);
     return true;
 }
 
@@ -861,7 +870,7 @@ void SyncSession::onShareDoneReceived(const std::string& id, const std::string& 
         m_shareProgressCallback(id, share.name, share.sender, filePath, share.size, share.size,
                                 false, true, false);
     } else {
-        dispatchChat(note);
+        dispatchChat(std::string(), note, std::string()); // legacy FILE| fallback
     }
 }
 
@@ -1106,9 +1115,10 @@ void SyncSession::sendFileInfoIfReady() {
     }
 }
 
-void SyncSession::dispatchChat(const std::string& message) {
+void SyncSession::dispatchChat(const std::string& sender, const std::string& text,
+                               const std::string& id) {
     if (m_chatCallback)
-        m_chatCallback(message);
+        m_chatCallback(sender, text, id);
 }
 
 void SyncSession::dispatchAction(const std::string& message) {

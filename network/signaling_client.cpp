@@ -352,8 +352,14 @@ void SignalingClient::onTextMessage(const std::string& message) {
                 m_relayFileCb(static_cast<int64_t>(size), duration, hash);
         } else if (type == "chat") {
             std::string text = j.value("text", "");
+            std::string sender = j.value("sender", "");
+            std::string id = j.value("id", "");
+            if (sender.size() > 64)
+                sender.resize(64);
+            if (id.size() > 64)
+                id.resize(64);
             if (!text.empty() && m_relayChatCb)
-                m_relayChatCb(text);
+                m_relayChatCb(sender, text, id);
         } else if (type == "reaction") {
             std::string emoji = j.value("emoji", "");
             if (!emoji.empty() && emoji.size() <= 16 && m_relayReactionCb)
@@ -473,11 +479,18 @@ void SignalingClient::sendRelayFile(int64_t size, double duration, const std::st
     queueOrSend(j.dump());
 }
 
-void SignalingClient::sendRelayChat(const std::string& text) {
+void SignalingClient::sendRelayChat(const std::string& sender, const std::string& text,
+                                    const std::string& id) {
     nlohmann::json j;
     j["type"] = "chat";
     j["code"] = m_sessionCode;
     j["text"] = text;
+    // Structured identity: sender travels out-of-band instead of being glued
+    // into the text as "nick: ...", which broke down with multiple peers (and
+    // with nicknames containing ": "). id keys the message for future
+    // reply/reaction features.
+    j["sender"] = sender;
+    j["id"] = id;
     queueOrSend(j.dump());
 }
 
