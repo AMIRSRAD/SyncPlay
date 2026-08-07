@@ -21,6 +21,8 @@ host-relay server.
 - **Network streams by URL** — paste a link with `Ctrl+V`, press `Ctrl+U`, use the
   idle-screen field, or right-click → *Open URL…*: direct media links, HLS
   (`.m3u8`), DASH, internet radio — anything mpv/ffmpeg can play.
+- **Streams recover themselves** — dropped or stalled connections reconnect
+  automatically and resume at the last good position, instead of freezing.
 - Playlist / queue panel: drag-drop multiple files (or multi-select),
   drag-to-reorder, inline play/remove, next/prev, auto-advance.
 - **Resume where you left off** — playback position is remembered per file.
@@ -35,6 +37,9 @@ host-relay server.
 - **Synced URL sessions** — the host opens a stream URL and everyone watches the
   same source (with a consent prompt), no file transfer required.
 - Text chat with per-message status, sender avatars, and a session timeline.
+  **Video timestamps in chat are clickable** — "the bit at 1:23:10" seeks everyone
+  there — and links become open/stream chips so a shared movie link starts a
+  synced watch in one click.
 - **Floating emoji reactions** that pop up over the video for everyone.
 - File sharing (chunked, checksum-verified, saved to Downloads) + a Files view.
 - Optional 1:1 voice call through the relay.
