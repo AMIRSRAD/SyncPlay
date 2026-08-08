@@ -57,6 +57,22 @@ public:
     // Host shares a network stream URL with the session; guests get a consent
     // prompt via the open-url callback. Remembered and re-sent to late joiners.
     void shareOpenUrl(const std::string& url);
+    // Host only: while true, periodic/explicit state broadcasts are dropped.
+    // Used during a stream reload, when mpv briefly reports position 0 and a
+    // broadcast would yank every guest back to the start of the video.
+    void setStateBroadcastSuppressed(bool suppressed);
+    // Guest only: re-apply the newest host state (extrapolated forward if the
+    // host was playing) with an immediate seek. Returns false when no state
+    // has been received yet. Used right after (re)loading a shared stream so
+    // the guest lands on the host's position instead of 0:00.
+    bool resyncToLastKnownState();
+    // Edge-triggered from mpv's paused-for-cache each frame. Tells peers we
+    // are buffering, and (guest) holds off drift corrections while starved —
+    // hard-seeking a dry cache just flushes it and re-buffers. One clean
+    // catch-up runs when the cache recovers.
+    void setLocalBuffering(bool buffering);
+    // Nicknames of peers currently buffering (for the status pill).
+    const std::vector<std::string>& bufferingPeers() const;
     bool sendSharedFile(const std::string& path, std::string* outShareId = nullptr);
     void startVoiceCall();
     void stopVoiceCall();
@@ -118,6 +134,7 @@ private:
     void onRelayPeerUpdate(bool hostOnline, int guestCount);
     void onConnectionStateChanged();
     void onRelayIntent(const std::string& action, double value);
+    void onRelayBuffering(const std::string& sender, bool active);
     void onVoiceStateChanged();
     void onRelayVoiceStartReceived();
     void onRelayVoiceStopReceived();
@@ -212,6 +229,9 @@ private:
 
     bool m_relayHostOnline = false;
     int m_relayGuestCount = 0;
+    bool m_stateBroadcastSuppressed = false;
+    bool m_localBuffering = false;
+    std::vector<std::string> m_bufferingPeers;
     uint64_t m_localStateSeq = 0;
     uint64_t m_lastRemoteSeq = 0;
     double m_lastRemoteTime = 0.0;

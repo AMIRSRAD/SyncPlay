@@ -97,6 +97,9 @@ SyncSession::SyncSession(PlaybackController* player)
     m_signalingClient.setRelayIntentCallback([this](const std::string& action, double value) {
         onRelayIntent(action, value);
     });
+    m_signalingClient.setRelayBufferingCallback([this](const std::string& sender, bool active) {
+        onRelayBuffering(sender, active);
+    });
     m_signalingClient.setPeerUpdateCallback([this](bool hostOnline, int guestCount) {
         onRelayPeerUpdate(hostOnline, guestCount);
     });
@@ -229,6 +232,8 @@ void SyncSession::startHostSession() {
     m_localStateSeq = 0;
     m_remotePlayingKnown = false;
     m_remoteSpeedKnown = false;
+    m_localBuffering = false;
+    m_bufferingPeers.clear();
 
     m_signalingServer.setPreferredInterface(m_selectedInterfaceAddress);
     if (!m_signalingServer.isRunning() &&
@@ -269,6 +274,8 @@ void SyncSession::joinSession(const std::string& url, const std::string& code) {
     m_localStateSeq = 0;
     m_remotePlayingKnown = false;
     m_remoteSpeedKnown = false;
+    m_localBuffering = false;
+    m_bufferingPeers.clear();
 
     const std::string trimmedUrl = Trim(url);
     const std::string trimmedCode = Trim(code);
@@ -299,6 +306,8 @@ void SyncSession::disconnectSession() {
     m_localStateSeq = 0;
     m_remotePlayingKnown = false;
     m_remoteSpeedKnown = false;
+    m_localBuffering = false;
+    m_bufferingPeers.clear();
     m_remoteFile.valid = false;
     m_fileVerified = false;
     m_fileVerificationMessage = "Waiting for peer file info";
@@ -621,6 +630,54 @@ void SyncSession::shareOpenUrl(const std::string& url) {
         m_signalingClient.sendRelayOpenUrl(url);
 }
 
+void SyncSession::setStateBroadcastSuppressed(bool suppressed) {
+    m_stateBroadcastSuppressed = suppressed;
+}
+
+void SyncSession::setLocalBuffering(bool buffering) {
+    if (buffering == m_localBuffering)
+        return;
+    m_localBuffering = buffering;
+    if (m_sessionActive && m_signalingClient.isConnected() && m_signalingClient.isJoined()) {
+        const std::string sender = m_nickname.empty() ? std::string("Guest") : m_nickname;
+        m_signalingClient.sendRelayBuffering(sender, buffering);
+    }
+    // Cache refilled: one clean catch-up seek to wherever the host is now
+    // (no-op for the host or outside a session).
+    if (!buffering)
+        resyncToLastKnownState();
+}
+
+const std::vector<std::string>& SyncSession::bufferingPeers() const {
+    return m_bufferingPeers;
+}
+
+void SyncSession::onRelayBuffering(const std::string& sender, bool active) {
+    const auto it = std::find(m_bufferingPeers.begin(), m_bufferingPeers.end(), sender);
+    if (active && it == m_bufferingPeers.end())
+        m_bufferingPeers.push_back(sender);
+    else if (!active && it != m_bufferingPeers.end())
+        m_bufferingPeers.erase(it);
+}
+
+bool SyncSession::resyncToLastKnownState() {
+    if (m_hostingSession || !m_sessionActive)
+        return false;
+    if (m_lastRemoteSeq == 0)
+        return false;
+    const bool playing = m_remotePlayingKnown && m_remotePlaying;
+    const double speed = (m_remoteSpeedKnown && m_remoteSpeed > 0.0) ? m_remoteSpeed : 1.0;
+    double time = m_lastRemoteTime;
+    if (playing && m_lastRemoteAt.time_since_epoch().count() != 0) {
+        // The host kept playing while we were loading; extrapolate its playhead.
+        const double elapsed = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - m_lastRemoteAt).count();
+        time += std::clamp(elapsed, 0.0, 120.0) * speed;
+    }
+    m_sync.applyState(SyncState{time, playing, speed, m_lastRemoteSeq}, true);
+    return true;
+}
+
 void SyncSession::setReactionCallback(ReactionCallback cb) {
     m_reactionCallback = std::move(cb);
 }
@@ -665,6 +722,12 @@ void SyncSession::onRelayState(double time, bool playing, double speed, uint64_t
     m_lastRemoteTime = time;
     m_lastRemoteAt = std::chrono::steady_clock::now();
     notifyRemoteStateChange(playing, speed);
+    if (m_localBuffering) {
+        // Our cache is starved; corrective seeks would flush it and re-buffer.
+        // The state is recorded above — setLocalBuffering(false) catches up in
+        // one seek when the cache refills.
+        return;
+    }
     SyncState s{time, playing, speed, seq};
     const auto now = std::chrono::steady_clock::now();
     const bool allowImmediate = (m_allowImmediateSeekUntil.time_since_epoch().count() != 0) &&
@@ -691,6 +754,11 @@ void SyncSession::onRelayPeerUpdate(bool hostOnline, int guestCount) {
         if (!hostOnline && prevHost)
             dispatchAction("Host left");
     }
+
+    // A departed peer can't retract its "buffering" flag; we don't know which
+    // nickname left, so drop them all rather than show a stale pill forever.
+    if (guestCount < prevGuest || (!m_hostingSession && !hostOnline && prevHost))
+        m_bufferingPeers.clear();
 
     if (m_hostingSession && m_relayGuestCount > 0) {
         sendFileInfoIfReady();
@@ -1023,6 +1091,9 @@ void SyncSession::sendStateNow() {
         return;
     if (!m_hostingSession)
         return;
+    if (m_stateBroadcastSuppressed)
+        return; // mid-reload position would be garbage; periodic sends resume after
+
     SyncState s = m_sync.captureState();
     s.seq = ++m_localStateSeq;
     if (!m_signalingClient.isConnected() || !m_signalingClient.isJoined())

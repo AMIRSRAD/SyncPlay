@@ -1714,6 +1714,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     int streamRetries = 0;            // consecutive failed attempts
     bool streamReconnecting = false;  // a reconnect is scheduled or in flight
     bool streamGaveUp = false;        // retry budget spent; play/retry re-arms it
+    bool streamIsLive = false;        // no duration = live edge; never seek on reload
+    double streamKnownDuration = 0.0; // best duration seen (mpv clears it at EOF)
     float scrubPos = 0.0f;
     double lastScrubSyncValue = -1.0;
     auto lastScrubSyncSend = std::chrono::steady_clock::now();
@@ -1819,6 +1821,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         streamGaveUp = false;
         streamRetryAt = -1.0;
         streamResumePos = 0.0;
+        streamIsLive = false;
+        streamKnownDuration = 0.0;
         loadStreamUrl(url, -1.0);
         app.events.push_back({"Opening stream", 2.5f});
         session.shareOpenUrl(url);
@@ -2215,6 +2219,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         if (!running)
             break;
 
+        // A reloading stream reads position 0 from mpv; broadcasting that would
+        // yank every guest back to 0:00, so black out host state until it's back.
+        session.setStateBroadcastSuppressed(!streamUrl.empty() &&
+                                            (streamOpening || streamReconnecting));
         session.tick();
 
         if (g_pendingToggleFullscreen && !fsTransition) {
@@ -2340,9 +2348,21 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                 } else if (ef && ef->reason == MPV_END_FILE_REASON_EOF && isStream) {
                     // A stream that ends well before its duration was cut off, not
                     // finished; treat it as a drop and resume where it stopped.
-                    const double endPos = mpv_get_double(mpv, "time-pos", 0.0);
-                    const double endDur = mpv_get_double(mpv, "duration", 0.0);
-                    if (endDur > 0.0 && endPos > 0.0 && endPos < endDur - 2.0) {
+                    // (Properties may already be cleared at END_FILE, so fall back
+                    // to the last values tracked during playback.)
+                    double endPos = mpv_get_double(mpv, "time-pos", 0.0);
+                    if (endPos <= 0.0)
+                        endPos = std::max(streamLastPos, streamResumePos);
+                    const double endDur = std::max(mpv_get_double(mpv, "duration", 0.0),
+                                                   streamKnownDuration);
+                    if (streamIsLive && endDur <= 0.0) {
+                        // Live streams have no "finished" — an EOF is always a
+                        // drop. Rejoin at the live edge (no resume seek).
+                        streamResumePos = 0.0;
+                        reconnectStream("live stream dropped", false);
+                        if (!streamGaveUp)
+                            app.events.push_back({"Stream interrupted - reconnecting", 3.0f});
+                    } else if (endDur > 0.0 && endPos > 0.0 && endPos < endDur - 2.0) {
                         streamResumePos = endPos;
                         reconnectStream("premature EOF", false);
                         if (!streamGaveUp)
@@ -2362,19 +2382,34 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                 const bool loadedIsStream = loadedUtf8.find("://") != std::string::npos &&
                                             loadedUtf8.rfind("file://", 0) != 0;
                 if (loadedIsStream) {
+                    if (loadedUtf8 != streamUrl) {
+                        // A different URL took over (playlist/drop path that
+                        // bypasses openNetworkUrl); its liveness is unknown.
+                        streamIsLive = false;
+                        streamKnownDuration = 0.0;
+                        streamResumePos = 0.0;
+                    }
                     streamUrl = loadedUtf8;
                     streamReconnecting = false;
                     streamRetryAt = -1.0;
                     streamLastPos = -1.0;
                     streamLastAdvance = ImGui::GetTime();
-                    // Restore the position we were cut off at.
-                    if (streamPendingSeek > 1.0) {
+                    // Restore the position we were cut off at (never on live
+                    // streams — an absolute seek would leave the live edge).
+                    if (streamPendingSeek > 1.0 && !streamIsLive) {
                         const std::string target = std::to_string(streamPendingSeek);
                         const char* seekCmd[] = {"seek", target.c_str(), "absolute", nullptr};
                         mpv_command(mpv, seekCmd);
                         app.events.push_back({"Resumed at " + format_time(streamPendingSeek), 2.5f});
                     }
                     streamPendingSeek = -1.0;
+                    // A guest that just (re)loaded the session's shared stream
+                    // should land on the host's playhead, not 0:00 or a stale
+                    // local resume spot. Uses the newest received host state,
+                    // extrapolated forward — so this works even when the host
+                    // is paused and won't broadcast again for a while.
+                    if (session.sessionActive() && !session.isHost())
+                        session.resyncToLastKnownState();
                 } else {
                     // A local file took over; stop watching for stream stalls.
                     streamUrl.clear();
@@ -2383,6 +2418,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                     streamRetries = 0;
                     streamRetryAt = -1.0;
                     streamPendingSeek = -1.0;
+                    streamIsLive = false;
+                    streamKnownDuration = 0.0;
                 }
                 // watch-later restored a saved position; let the user know.
                 const double resumedAt = mpv_get_double(mpv, "time-pos", 0.0);
@@ -2400,12 +2437,24 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         double position = mpv_get_double(mpv, "time-pos", 0.0);
         const bool bufferingStall = mpv_get_flag(mpv, "paused-for-cache", false);
         const int64_t bufferPct = mpv_get_int64(mpv, "cache-buffering-state", 100);
+        // Peers get told when our cache runs dry / recovers (edge-triggered in
+        // the session), and drift corrections pause while we're starved.
+        session.setLocalBuffering(bufferingStall);
 
         // Stream watchdog: a connection can go silent without mpv ever reporting
         // an error (playback simply freezes). If the position stops advancing
         // while we believe we are playing, reload the URL at the last good spot.
         if (!streamUrl.empty()) {
             const double nowT = ImGui::GetTime();
+            // Liveness: a stream that plays without ever reporting a duration is
+            // live (radio, live HLS). Knowing this decides EOF and resume policy.
+            if (duration > 0.0) {
+                streamKnownDuration = duration;
+                streamIsLive = false;
+            } else if (!streamOpening && !streamReconnecting && position > 0.5 &&
+                       streamKnownDuration <= 0.0) {
+                streamIsLive = true;
+            }
             if (streamLastPos < 0.0 || std::abs(position - streamLastPos) > 0.05) {
                 streamLastPos = position;
                 streamLastAdvance = nowT;
@@ -2421,10 +2470,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                 if (!streamGaveUp)
                     app.events.push_back({"Stream stalled - reconnecting", 3.0f});
             }
-            // Fire a scheduled reconnect once its backoff elapses.
+            // Fire a scheduled reconnect once its backoff elapses. Live streams
+            // rejoin at the live edge; seeking back would replay a stale buffer.
             if (streamReconnecting && streamRetryAt > 0.0 && nowT >= streamRetryAt) {
                 streamRetryAt = -1.0;
-                loadStreamUrl(streamUrl, streamResumePos);
+                loadStreamUrl(streamUrl, streamIsLive ? -1.0 : streamResumePos);
             }
         }
 
@@ -4921,38 +4971,57 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
             }
         }
 
-        // Stream status pill (top-centre): "Connecting" while a network URL is
-        // being opened (slow hosts can take a minute of silence otherwise) and
-        // "Buffering N%" during mid-play cache stalls.
-        if (streamOpening || streamReconnecting || streamGaveUp ||
-            (hasMedia && bufferingStall)) {
-            char stText[80];
+        // Stream status pills (top-centre): local state first ("Connecting",
+        // "Buffering N%", "Reconnecting"), then one for peers whose stream is
+        // buffering — otherwise a slow guest just silently falls behind and
+        // nobody in the session knows why.
+        {
             const int dots = static_cast<int>(ImGui::GetTime() * 2.0) % 4;
-            if (streamGaveUp) {
-                std::snprintf(stText, sizeof(stText), "Stream lost - press play to retry");
-            } else if (streamReconnecting) {
-                std::snprintf(stText, sizeof(stText), "Reconnecting (%d/5)%.*s",
-                              streamRetries, dots, "...");
-            } else if (streamOpening) {
-                std::snprintf(stText, sizeof(stText), "Connecting stream%.*s", dots, "...");
-            } else {
-                std::snprintf(stText, sizeof(stText), "Buffering %d%%",
-                              static_cast<int>(bufferPct));
+            float pillY = tune(60.0f);
+            const auto drawStatusPill = [&](const char* text) {
+                ImDrawList* sdl = ImGui::GetWindowDrawList();
+                const ImVec2 stSize = ImGui::CalcTextSize(text);
+                const ImVec2 stPad(tune(14.0f), tune(8.0f));
+                const float stW = stSize.x + stPad.x * 2.0f;
+                const float stH = stSize.y + stPad.y * 2.0f;
+                const ImVec2 mn((static_cast<float>(ui_w) - stW) * 0.5f, pillY);
+                const ImVec2 mx(mn.x + stW, mn.y + stH);
+                sdl->AddRectFilled(mn, mx,
+                                   ImGui::ColorConvertFloat4ToU32(ImVec4(0.10f, 0.11f, 0.14f, 0.92f)),
+                                   stH * 0.5f);
+                sdl->AddRect(mn, mx,
+                             ImGui::ColorConvertFloat4ToU32(ImVec4(1, 1, 1, 0.12f)), stH * 0.5f);
+                sdl->AddText(ImVec2(mn.x + stPad.x, mn.y + stPad.y),
+                             ImGui::GetColorU32(ImGuiCol_Text), text);
+                pillY = mx.y + tune(8.0f);
+            };
+            if (streamOpening || streamReconnecting || streamGaveUp ||
+                (hasMedia && bufferingStall)) {
+                char stText[80];
+                if (streamGaveUp) {
+                    std::snprintf(stText, sizeof(stText), "Stream lost - press play to retry");
+                } else if (streamReconnecting) {
+                    std::snprintf(stText, sizeof(stText), "Reconnecting (%d/5)%.*s",
+                                  streamRetries, dots, "...");
+                } else if (streamOpening) {
+                    std::snprintf(stText, sizeof(stText), "Connecting stream%.*s", dots, "...");
+                } else {
+                    std::snprintf(stText, sizeof(stText), "Buffering %d%%",
+                                  static_cast<int>(bufferPct));
+                }
+                drawStatusPill(stText);
             }
-            ImDrawList* sdl = ImGui::GetWindowDrawList();
-            const ImVec2 stSize = ImGui::CalcTextSize(stText);
-            const ImVec2 stPad(tune(14.0f), tune(8.0f));
-            const float stW = stSize.x + stPad.x * 2.0f;
-            const float stH = stSize.y + stPad.y * 2.0f;
-            const ImVec2 mn((static_cast<float>(ui_w) - stW) * 0.5f, tune(60.0f));
-            const ImVec2 mx(mn.x + stW, mn.y + stH);
-            sdl->AddRectFilled(mn, mx,
-                               ImGui::ColorConvertFloat4ToU32(ImVec4(0.10f, 0.11f, 0.14f, 0.92f)),
-                               stH * 0.5f);
-            sdl->AddRect(mn, mx,
-                         ImGui::ColorConvertFloat4ToU32(ImVec4(1, 1, 1, 0.12f)), stH * 0.5f);
-            sdl->AddText(ImVec2(mn.x + stPad.x, mn.y + stPad.y),
-                         ImGui::GetColorU32(ImGuiCol_Text), stText);
+            if (session.sessionActive() && !session.bufferingPeers().empty()) {
+                const auto& bp = session.bufferingPeers();
+                char pbText[112];
+                if (bp.size() == 1)
+                    std::snprintf(pbText, sizeof(pbText), "%s is buffering%.*s",
+                                  bp[0].c_str(), dots, "...");
+                else
+                    std::snprintf(pbText, sizeof(pbText), "%d viewers are buffering%.*s",
+                                  static_cast<int>(bp.size()), dots, "...");
+                drawStatusPill(pbText);
+            }
         }
 
         if (!app.events.empty()) {

@@ -34,6 +34,7 @@
 | `open_url` | host → guests | `url` | Host is sharing a network stream URL (guest consent-prompts) |
 | `chat` | any → others | `text`, `sender`, `id` | Chat message |
 | `reaction` | any → others | `emoji` | Ephemeral floating emoji reaction (≤ 16 bytes) |
+| `buffering` | any → others | `sender`, `active` | Peer's stream cache ran dry / recovered (never queued offline) |
 | `intent` | guest → host | `action`, `value` | Control request (play/pause/seek/seek_delta/speed) |
 | `ping` | client → server | `t` | RTT probe (echoed back) |
 | `pong` | server → client | `t` | Echo of `ping` (RTT = now − t) |

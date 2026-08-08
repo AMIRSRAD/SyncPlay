@@ -486,7 +486,7 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
     }
 
     if (type == "state" || type == "file" || type == "chat" || type == "reaction" ||
-        type == "open_url") {
+        type == "buffering" || type == "open_url") {
         if (session->mode != "relay") {
             LogWarn("signaling") << "Relay message ignored outside relay session " << type << std::endl;
             return;
@@ -497,7 +497,8 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
         }
         j["code"] = info.code;
         std::string payload = j.dump();
-        if (type == "chat" || type == "state" || type == "reaction") {
+        if (type == "chat" || type == "state" || type == "reaction" ||
+            type == "buffering") {
             if (info.role == "host") {
                 for (const auto& guest : session->guests) {
                     if (guest)

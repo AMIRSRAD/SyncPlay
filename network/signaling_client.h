@@ -23,6 +23,8 @@ public:
                                                  const std::string& text,
                                                  const std::string& id)>;
     using RelayReactionCallback = std::function<void(const std::string& emoji)>;
+    // A peer's stream cache ran dry (active=true) or recovered (active=false).
+    using RelayBufferingCallback = std::function<void(const std::string& sender, bool active)>;
     using RelayOpenUrlCallback = std::function<void(const std::string& url)>;
     using RelayIntentCallback = std::function<void(const std::string& action, double value)>;
     using PeerUpdateCallback = std::function<void(bool hostOnline, int guestCount)>;
@@ -60,6 +62,7 @@ public:
     void sendRelayChat(const std::string& sender, const std::string& text,
                        const std::string& id);
     void sendRelayReaction(const std::string& emoji);
+    void sendRelayBuffering(const std::string& sender, bool active);
     void sendRelayOpenUrl(const std::string& url);
     void sendRelayIntent(const std::string& action, double value);
     void sendShareMeta(const std::string& id, const std::string& name, int64_t size, int totalChunks, const std::string& sender);
@@ -79,6 +82,7 @@ public:
     void setRelayFileCallback(RelayFileCallback cb);
     void setRelayChatCallback(RelayChatCallback cb);
     void setRelayReactionCallback(RelayReactionCallback cb);
+    void setRelayBufferingCallback(RelayBufferingCallback cb);
     void setRelayOpenUrlCallback(RelayOpenUrlCallback cb);
     void setRelayIntentCallback(RelayIntentCallback cb);
     void setPeerUpdateCallback(PeerUpdateCallback cb);
@@ -130,6 +134,7 @@ private:
     RelayFileCallback m_relayFileCb;
     RelayChatCallback m_relayChatCb;
     RelayReactionCallback m_relayReactionCb;
+    RelayBufferingCallback m_relayBufferingCb;
     RelayOpenUrlCallback m_relayOpenUrlCb;
     RelayIntentCallback m_relayIntentCb;
     PeerUpdateCallback m_peerUpdateCb;

@@ -238,6 +238,10 @@ void SignalingClient::setRelayReactionCallback(RelayReactionCallback cb) {
     m_relayReactionCb = std::move(cb);
 }
 
+void SignalingClient::setRelayBufferingCallback(RelayBufferingCallback cb) {
+    m_relayBufferingCb = std::move(cb);
+}
+
 void SignalingClient::setRelayIntentCallback(RelayIntentCallback cb) {
     m_relayIntentCb = std::move(cb);
 }
@@ -364,6 +368,12 @@ void SignalingClient::onTextMessage(const std::string& message) {
             std::string emoji = j.value("emoji", "");
             if (!emoji.empty() && emoji.size() <= 16 && m_relayReactionCb)
                 m_relayReactionCb(emoji);
+        } else if (type == "buffering") {
+            std::string sender = j.value("sender", "");
+            if (sender.size() > 64)
+                sender.resize(64);
+            if (!sender.empty() && m_relayBufferingCb)
+                m_relayBufferingCb(sender, j.value("active", false));
         } else if (type == "open_url") {
             std::string url = j.value("url", "");
             if (!url.empty() && url.size() <= 2048 && m_relayOpenUrlCb)
@@ -492,6 +502,20 @@ void SignalingClient::sendRelayChat(const std::string& sender, const std::string
     j["sender"] = sender;
     j["id"] = id;
     queueOrSend(j.dump());
+}
+
+void SignalingClient::sendRelayBuffering(const std::string& sender, bool active) {
+    if (sender.empty())
+        return;
+    nlohmann::json j;
+    j["type"] = "buffering";
+    j["code"] = m_sessionCode;
+    j["sender"] = sender;
+    j["active"] = active;
+    // Ephemeral status: never queue. A stale "buffering" replayed after a
+    // reconnect would stick on every peer's screen forever.
+    if (isConnected() && m_joined && !m_sessionCode.empty())
+        m_socket->send(j.dump());
 }
 
 void SignalingClient::sendRelayReaction(const std::string& emoji) {
