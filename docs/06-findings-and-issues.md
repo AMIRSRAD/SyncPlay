@@ -193,5 +193,15 @@ destination after the row `memcpy` (mpv writes `bgr0`).
 - **#7 preferred-interface bind** — binding `0.0.0.0` works; honoring the preferred
   interface for the *bind* (not just the advertised URL) is a behavior change.
 - **Reconcile `SyncPlayDoc.txt`** with reality (it describes an unbuilt WebRTC P2P design).
-- **Single-instance invite handoff** — clicking a `syncplay://` link while the app is
-  already running starts a second instance instead of forwarding to the running one.
+- ~~**Single-instance invite handoff**~~ — **done.** A `syncplay://` link clicked while
+  the app is running is forwarded to the existing instance over `WM_COPYDATA`
+  (`src/main.cpp:1025` finds the existing window and sends `WM_COPYDATA`;
+  `platform/platform.cpp:580` receives it).
+- ~~**Invite links auto-joined without confirmation**~~ — **fixed (1.3.0).** Reported by
+  the Android port. `syncplay://` carries an arbitrary relay URL, and joining hands
+  playback authority (play/pause/seek/speed), chat and the `open_url` prompt to whoever
+  runs it — so any web page or chat message could redirect the player with one click,
+  and on the already-running path silently drop an active session. Now
+  `ParseSyncplayLink` rejects any URL that is not `ws`/`wss`/`http`/`https` or is over
+  2048 bytes, and both entry paths stage the invite behind a consent dialog naming the
+  host and code (warning when it would replace a live session).

@@ -47,8 +47,10 @@ propagate without waiting for the 1500 ms timer.
 2. **Latency compensation (while playing):** the host captured `time` before the
    packet crossed host → server → us, so its playhead has already advanced. Add the
    estimated transit — `hostLatency` (the host's one-way `lat`) plus the guest's own
-   half-RTT — to `time`, scaled by `speed`. Clamped to ≤ 1 s so a bad estimate can
-   never inject a large artificial seek.
+   half-RTT. The transit estimate is clamped to ≤ 1 s **first**, and that clamped
+   value is *then* multiplied by `speed` before being added to `time` — so the most
+   that can be added is `1 s × speed`, not 1 s. A non-positive `speed` on the wire
+   falls back to 1.0. The clamp stops a bad estimate injecting a large artificial seek.
 3. Record `m_lastRemoteTime` and `m_lastRemoteAt = steady_clock::now()`.
 4. Update remote playing/speed bookkeeping (fires Play/Pause/Speed UI actions on change).
 5. Decide `allowImmediate` (true only within the 1500 ms post-seek window).
@@ -92,6 +94,30 @@ Positive `delta` (remote ahead) → speed local playback up to catch up, converg
 then snap back to exact speed once within `tinyDrift`. `m_speedCorrection` is reset
 to 0 in every non-soft branch, so it never runs away. Recovering a 0.25 s gap at full
 ±3% takes on the order of ~8 s.
+
+## Stalls, reloads and buffering
+
+Three cases where the plain "host is authoritative, guests follow" loop produces the
+wrong result on network sources. A port must handle all three.
+
+**A buffering guest stops applying corrections.** While mpv reports `paused-for-cache`,
+the guest records incoming `state` but does not act on it. Seeking a starved cache
+throws away the little that was buffered and forces another rebuffer, which loops for as
+long as the connection stays slow. When the cache recovers, one catch-up seek runs
+(`resyncToLastKnownState`). The peer also broadcasts `buffering` so everyone else can
+show *"X is buffering"* rather than watching them silently fall behind.
+
+**The host stops broadcasting while its own stream reloads.** mpv reports position 0
+during a reload, and sending that as authoritative state hard-seeks every guest back to
+0:00 before snapping them forward seconds later. `setStateBroadcastSuppressed(true)`
+blacks out `state` for the duration; guests keep playing undisturbed and resync from the
+first real state afterwards.
+
+**A guest resyncs immediately after loading a shared stream.** Accepting an `open_url`
+starts playback at 0:00, and a *paused* host broadcasts nothing — so without this the
+guest sits at the start while the host is an hour in. `resyncToLastKnownState` applies
+the newest state received, extrapolated forward by the elapsed time if the host was
+playing, with an immediate (non-gradual) seek.
 
 ## Guest control intents
 

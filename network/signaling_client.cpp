@@ -250,6 +250,25 @@ void SignalingClient::setPeerUpdateCallback(PeerUpdateCallback cb) {
     m_peerUpdateCb = std::move(cb);
 }
 
+void SignalingClient::setDisplayName(const std::string& name) {
+    const std::string trimmed = Trim(name);
+    if (trimmed == m_displayName)
+        return;
+    m_displayName = trimmed;
+    // Already in a session: re-send `join` so the server roster (and every
+    // peer's "X joined" list) picks up the new name. The server treats a
+    // repeat join from the same socket as an update, not a new peer.
+    if (isConnected() && m_joined && !m_sessionCode.empty()) {
+        nlohmann::json j;
+        j["type"] = "join";
+        j["code"] = m_sessionCode;
+        j["role"] = m_role;
+        j["mode"] = m_joinMode;
+        j["name"] = m_displayName;
+        m_socket->send(j.dump());
+    }
+}
+
 void SignalingClient::setShareMetaCallback(ShareMetaCallback cb) {
     m_shareMetaCb = std::move(cb);
 }
@@ -406,8 +425,20 @@ void SignalingClient::onTextMessage(const std::string& message) {
         } else if (type == "peer_update") {
             bool hostOnline = j.value("host", false);
             int guestCount = j.value("guests", 0);
+            std::vector<std::string> guestNames;
+            if (j.contains("names") && j["names"].is_array()) {
+                for (const auto& n : j["names"]) {
+                    std::string name = n.is_string() ? n.get<std::string>() : std::string();
+                    if (name.size() > 64)
+                        name.resize(64);
+                    guestNames.push_back(std::move(name));
+                }
+            }
+            std::string hostName = j.value("hostName", "");
+            if (hostName.size() > 64)
+                hostName.resize(64);
             if (m_peerUpdateCb)
-                m_peerUpdateCb(hostOnline, guestCount);
+                m_peerUpdateCb(hostOnline, guestCount, guestNames, hostName);
         } else {
             LogDebug("signaling") << "Signal ignored type " << type << std::endl;
         }
@@ -436,6 +467,7 @@ void SignalingClient::sendJoinIfReady() {
     j["code"] = m_pendingJoinCode;
     j["role"] = m_pendingJoinRole;
     j["mode"] = m_pendingJoinMode;
+    j["name"] = m_displayName;
     std::string payload = j.dump();
     LogInfo("signaling") << "Sending join " << m_pendingJoinRole << " " << m_pendingJoinCode << std::endl;
     m_socket->send(payload);

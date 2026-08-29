@@ -834,6 +834,69 @@ bool IsNetworkUrl(const std::string& p) {
     return p.find("://") != std::string::npos && p.rfind("file://", 0) != 0;
 }
 
+// True when a URL points at a media file we can hand straight to ffmpeg
+// (direct file, HLS, DASH). Anything else — a YouTube/Vimeo/Twitch watch page
+// — has to go through yt-dlp first.
+bool IsDirectMediaUrl(const std::string& url) {
+    std::string u = url;
+    const size_t q = u.find_first_of("?#");
+    if (q != std::string::npos)
+        u.resize(q);
+    std::transform(u.begin(), u.end(), u.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    static const char* kExt[] = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v",
+                                 ".m3u8", ".mpd", ".ts",  ".mp3", ".flac", ".aac",
+                                 ".ogg", ".opus", ".wav", ".m4a"};
+    for (const char* e : kExt) {
+        const size_t el = std::strlen(e);
+        if (u.size() > el && u.compare(u.size() - el, el, e) == 0)
+            return true;
+    }
+    if (u.find(".m3u8") != std::string::npos || u.find(".mpd") != std::string::npos)
+        return true;
+    // Raw stream protocols ffmpeg handles natively.
+    static const char* kScheme[] = {"rtmp://", "rtsp://", "udp://", "rtp://", "srt://"};
+    for (const char* s : kScheme) {
+        if (u.rfind(s, 0) == 0)
+            return true;
+    }
+    return false;
+}
+
+// Locate a yt-dlp executable. Searched in order: the bundled tools\ folder
+// beside the exe, the app-data tools\ folder (user-installed), their parents
+// for hand-placed copies, then anywhere on PATH. Empty when not found.
+std::wstring FindYtDlpPath() {
+    const wchar_t* kNames[] = {L"yt-dlp.exe", L"yt-dlp_x86.exe", L"youtube-dl.exe"};
+    std::vector<std::filesystem::path> dirs;
+    {
+        wchar_t exePath[MAX_PATH]{};
+        if (GetModuleFileNameW(nullptr, exePath, MAX_PATH)) {
+            const std::filesystem::path exeDir =
+                std::filesystem::path(exePath).parent_path();
+            dirs.push_back(exeDir / L"tools");
+            dirs.push_back(exeDir);
+        }
+    }
+    const std::filesystem::path dataDir = SyncPlayLog::LogFilePath().parent_path();
+    dirs.push_back(dataDir / L"tools"); // %APPDATA%/SyncPlay/tools
+    dirs.push_back(dataDir);
+    for (const auto& dir : dirs) {
+        for (const wchar_t* name : kNames) {
+            std::error_code ec;
+            const std::filesystem::path candidate = dir / name;
+            if (std::filesystem::exists(candidate, ec))
+                return candidate.wstring();
+        }
+    }
+    for (const wchar_t* name : kNames) {
+        wchar_t found[MAX_PATH]{};
+        if (SearchPathW(nullptr, name, nullptr, MAX_PATH, found, nullptr))
+            return found;
+    }
+    return {};
+}
+
 // Host part of a URL ("http://a.b/c" -> "a.b"), for display only.
 std::string UrlHost(const std::string& url) {
     const size_t schemeEnd = url.find("://");
@@ -866,6 +929,23 @@ std::string PrettyMediaTitle(const std::string& p) {
     return s.empty() ? UrlHost(p) : s;
 }
 
+// An invite link decides which peer becomes authoritative over this machine's
+// playback, so the URL it carries is untrusted input: accept only relay/http
+// schemes and bound the length (the protocol caps URLs at 2048 anyway).
+bool IsValidRelayUrl(const std::string& url) {
+    if (url.empty() || url.size() > 2048)
+        return false;
+    if (url.find_first_of("\r\n\t") != std::string::npos)
+        return false;
+    static const char* kSchemes[] = {"ws://", "wss://", "http://", "https://"};
+    for (const char* s : kSchemes) {
+        const size_t n = std::strlen(s);
+        if (url.size() > n && _strnicmp(url.c_str(), s, n) == 0)
+            return true;
+    }
+    return false;
+}
+
 // Parse "syncplay://join?url=...&code=..." (accepts an optional trailing slash
 // after join). Returns false if the string is not a syncplay join link.
 bool ParseSyncplayLink(const std::string& link, std::string& outUrl, std::string& outCode) {
@@ -895,6 +975,10 @@ bool ParseSyncplayLink(const std::string& link, std::string& outUrl, std::string
         }
         start = amp + 1;
     }
+    // A malformed or non-relay URL invalidates the whole link rather than
+    // silently falling back to the saved server.
+    if (!outUrl.empty() && !IsValidRelayUrl(outUrl))
+        return false;
     return !outCode.empty();
 }
 
@@ -1378,6 +1462,26 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     mpv_set_option_string(mpv, "stream-lavf-o",
                           "reconnect=1,reconnect_streamed=1,"
                           "reconnect_on_network_error=1,reconnect_delay_max=15");
+    // yt-dlp: lets a normal YouTube/Vimeo/Twitch page URL play. mpv's ytdl hook
+    // resolves the page to a real stream, but libmpv (unlike the mpv CLI)
+    // defaults --ytdl to no, so it has to be enabled explicitly.
+    const std::wstring ytDlpPath = FindYtDlpPath();
+    const bool ytDlpAvailable = !ytDlpPath.empty();
+    if (ytDlpAvailable) {
+        mpv_set_option_string(mpv, "ytdl", "yes");
+        // Cap at 1080p: above that YouTube serves video-only streams that must
+        // be muxed with a separate audio track, which stutters far more often
+        // than it is worth on a synced watch party.
+        mpv_set_option_string(mpv, "ytdl-format",
+                              "bestvideo[height<=?1080]+bestaudio/best[height<=?1080]/best");
+        const std::string hookOpt =
+            "ytdl_hook-ytdl_path=" + Utf8FromWide(ytDlpPath);
+        mpv_set_option_string(mpv, "script-opts", hookOpt.c_str());
+    } else {
+        mpv_set_option_string(mpv, "ytdl", "no");
+    }
+    // (The result is logged once file logging is configured, further below —
+    // this runs before load_config, so logging here would go nowhere.)
     if (mpv_initialize(mpv) < 0) {
         mpv_terminate_destroy(mpv);
         CleanupDeviceD3D();
@@ -1425,6 +1529,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         mpv_set_property(mpv, "speed", MPV_FORMAT_DOUBLE, &initialSpeed);
     }
     SyncPlayLog::SetEnabled(app.fileLoggingEnabled);
+    // Deferred from mpv setup (which runs before the log file exists): whether
+    // page URLs can play at all is the first thing to check when they don't.
+    if (ytDlpAvailable)
+        LogInfo("mpv") << "yt-dlp enabled: " << Utf8FromWide(ytDlpPath) << std::endl;
+    else
+        LogWarn("mpv") << "yt-dlp not found; page URLs (YouTube etc.) unavailable"
+                       << std::endl;
     {
         const std::wstring exePathW = GetExecutablePath();
         const std::string exePathUtf8 = Utf8FromWide(exePathW);
@@ -1523,6 +1634,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     // Host shared a stream URL with the session. Never auto-open a remote URL:
     // the frame loop shows a consent prompt while this is non-empty.
     static std::string pendingSessionUrl;
+
+    // A syncplay:// invite decides which peer becomes authoritative over this
+    // machine's playback, so it is confirmed the same way a shared stream URL
+    // is — never joined straight from the link.
+    static std::string pendingInviteUrl;
+    static std::string pendingInviteCode;
+    static bool pendingInviteReplacesSession = false;
     session.setOpenUrlCallback([&](const std::string& url) {
         pendingSessionUrl = url;
     });
@@ -1816,6 +1934,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     auto openNetworkUrl = [&](const std::string& url) {
         if (url.empty())
             return;
+        // A page URL needs yt-dlp to resolve. Say so plainly instead of letting
+        // mpv fail and the reconnect logic retry something that cannot work.
+        if (!ytDlpAvailable && !IsDirectMediaUrl(url)) {
+            app.events.push_back(
+                {"Install yt-dlp to play " + UrlHost(url) + " links", 7.0f});
+            LogWarn("stream") << "Page URL needs yt-dlp: " << url << std::endl;
+            return;
+        }
         streamRetries = 0;
         streamReconnecting = false;
         streamGaveUp = false;
@@ -1915,7 +2041,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     // Maintain the "Continue watching" list: move/insert `path` at the front
     // with its latest position. Called on file load and every few seconds of
     // playback (alongside the watch-later save).
-    auto updateRecentMedia = [&](const std::string& path, double position, double duration) {
+    auto updateRecentMedia = [&](const std::string& path, double position, double duration,
+                                 const std::string& title = std::string()) {
         if (path.empty())
             return;
         const int64_t nowTs = std::chrono::duration_cast<std::chrono::seconds>(
@@ -1928,12 +2055,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
             r.position = position;
             if (duration > 0.0)
                 r.duration = duration;
+            if (!title.empty())
+                r.title = title; // keep the old one on periodic position saves
             r.lastWatched = nowTs;
             app.recentMedia.erase(it);
             app.recentMedia.insert(app.recentMedia.begin(), std::move(r));
         } else {
             app.recentMedia.insert(app.recentMedia.begin(),
-                                   RecentMedia{path, position, duration, nowTs});
+                                   RecentMedia{path, position, duration, nowTs, title});
             if (app.recentMedia.size() > 8)
                 app.recentMedia.resize(8);
         }
@@ -2187,17 +2316,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     if (argvW)
         LocalFree(argvW);
 
-    // Invite-link auto-join: connect as guest to the linked session.
+    // Invite link: stage it for confirmation instead of joining immediately.
+    // The link can come from anywhere (web page, chat, QR code), and joining
+    // hands playback authority to whoever runs that relay.
     if (!pendingJoinCode.empty()) {
         const std::string joinUrl = pendingJoinUrl.empty()
                                         ? std::string(app.serverUrl)
                                         : pendingJoinUrl;
         if (!joinUrl.empty()) {
-            std::snprintf(app.serverUrl, sizeof(app.serverUrl), "%s", joinUrl.c_str());
-            std::snprintf(app.joinCode, sizeof(app.joinCode), "%s", pendingJoinCode.c_str());
-            session.joinSession(joinUrl, pendingJoinCode);
-            app.showSession = true;
-            app.events.push_back({"Joining session " + pendingJoinCode, 3.0f});
+            pendingInviteUrl = joinUrl;
+            pendingInviteCode = pendingJoinCode;
+            pendingInviteReplacesSession = false;
         } else {
             app.events.push_back({"Invite link has no server URL", 3.0f});
         }
@@ -2298,11 +2427,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                         const std::string joinUrl = linkUrl.empty() ? std::string(app.serverUrl)
                                                                     : linkUrl;
                         if (!joinUrl.empty()) {
-                            std::snprintf(app.serverUrl, sizeof(app.serverUrl), "%s", joinUrl.c_str());
-                            std::snprintf(app.joinCode, sizeof(app.joinCode), "%s", linkCode.c_str());
-                            session.joinSession(joinUrl, linkCode);
-                            app.showSession = true;
-                            app.events.push_back({"Joining session " + linkCode, 3.0f});
+                            // Confirm first. Accepting while a session is live
+                            // drops it, so the prompt has to say so.
+                            pendingInviteUrl = joinUrl;
+                            pendingInviteCode = linkCode;
+                            pendingInviteReplacesSession = session.sessionActive();
                         }
                     }
                     continue;
@@ -2426,7 +2555,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                 if (resumedAt > 5.0 && !loadedIsStream)
                     app.events.push_back({"Resumed from " + format_time(resumedAt), 2.5f});
                 if (loadedPath) {
-                    updateRecentMedia(loadedUtf8, resumedAt, mpv_get_double(mpv, "duration", 0.0));
+                    // yt-dlp page URLs have no readable name of their own, so
+                    // take mpv's media-title (the real video title) when it
+                    // differs from the raw path.
+                    std::string mediaTitle;
+                    if (char* mt = mpv_get_property_string(mpv, "media-title")) {
+                        if (mt[0] && loadedUtf8 != mt)
+                            mediaTitle = mt;
+                        mpv_free(mt);
+                    }
+                    updateRecentMedia(loadedUtf8, resumedAt,
+                                      mpv_get_double(mpv, "duration", 0.0), mediaTitle);
                     mpv_free(loadedPath);
                 }
             }
@@ -2884,7 +3023,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                     const float padX = tune(14.0f);
                     const std::wstring widePath = WideFromUtf8(r.path);
                     const bool cardIsStream = IsNetworkUrl(r.path);
-                    const std::string title = PrettyMediaTitle(r.path);
+                    const std::string title =
+                        r.title.empty() ? PrettyMediaTitle(r.path) : r.title;
                     dl->PushClipRect(ImVec2(mn.x + padX, mn.y), ImVec2(mx.x - padX, mx.y), true);
                     dl->AddText(cardFont, cardFont->FontSize,
                                 ImVec2(mn.x + padX, mn.y + tune(8.0f)),
@@ -4774,6 +4914,70 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
             if (ImGui::Button("Cancel", ImVec2(btnW, 0.0f)) ||
                 ImGui::IsKeyPressed(ImGuiKey_Escape))
                 pendingPasteUrl.clear();
+            if (ImGui::IsWindowHovered(hoverFlags))
+                uiHovered = true;
+            ImGui::End();
+            ImGui::PopStyleVar(2);
+        }
+
+        // Consent prompt for a syncplay:// invite. Joining makes the linked
+        // relay authoritative over this player (play/pause/seek/speed), so the
+        // destination is shown and confirmed rather than opened on a click.
+        if (!pendingInviteCode.empty()) {
+            const float dlgW = std::min(tune(560.0f), static_cast<float>(ui_w) - tune(48.0f));
+            ImGui::SetNextWindowPos(ImVec2(static_cast<float>(ui_w) * 0.5f,
+                                           static_cast<float>(ui_h) * 0.40f),
+                                    ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            ImGui::SetNextWindowSize(ImVec2(dlgW, 0.0f), ImGuiCond_Always);
+            ImGui::SetNextWindowBgAlpha(0.96f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, tune(12.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(tune(18.0f), tune(14.0f)));
+            ImGui::Begin("##InvitePrompt", nullptr,
+                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_AlwaysAutoResize);
+            if (font22)
+                ImGui::PushFont(font22);
+            ImGui::TextUnformatted("Join this watch party?");
+            if (font22)
+                ImGui::PopFont();
+            ImGui::Separator();
+            ImGui::Spacing();
+            ImGui::TextUnformatted("Host:");
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_CheckMark]);
+            ImGui::TextWrapped("%s", pendingInviteUrl.c_str());
+            ImGui::PopStyleColor();
+            ImGui::Text("Code: %s", pendingInviteCode.c_str());
+            ImGui::Spacing();
+            ImGui::TextWrapped(
+                "The host controls playback on this computer while you are in the session.");
+            if (pendingInviteReplacesSession) {
+                ImGui::Spacing();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.00f, 0.72f, 0.30f, 1.0f));
+                ImGui::TextWrapped("This will disconnect you from your current session.");
+                ImGui::PopStyleColor();
+            }
+            ImGui::Spacing();
+            const float btnW = tune(110.0f);
+            ImGui::SetCursorPosX(ImGui::GetWindowWidth() - btnW * 2.0f - tune(18.0f) - tune(8.0f));
+            if (ImGui::Button("Join", ImVec2(btnW, 0.0f))) {
+                std::snprintf(app.serverUrl, sizeof(app.serverUrl), "%s", pendingInviteUrl.c_str());
+                std::snprintf(app.joinCode, sizeof(app.joinCode), "%s", pendingInviteCode.c_str());
+                session.joinSession(pendingInviteUrl, pendingInviteCode);
+                app.showSession = true;
+                app.events.push_back({"Joining session " + pendingInviteCode, 3.0f});
+                pendingInviteUrl.clear();
+                pendingInviteCode.clear();
+                pendingInviteReplacesSession = false;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Ignore", ImVec2(btnW, 0.0f)) ||
+                ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+                pendingInviteUrl.clear();
+                pendingInviteCode.clear();
+                pendingInviteReplacesSession = false;
+            }
             if (ImGui::IsWindowHovered(hoverFlags))
                 uiHovered = true;
             ImGui::End();

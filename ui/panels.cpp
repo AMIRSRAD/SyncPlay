@@ -157,7 +157,18 @@ bool LooksLikeMediaUrl(const std::string& url) {
         if (u.size() > el && u.compare(u.size() - el, el, e) == 0)
             return true;
     }
-    return u.find(".m3u8") != std::string::npos;
+    if (u.find(".m3u8") != std::string::npos)
+        return true;
+    // Video sites resolved through yt-dlp: the URL is a page, not a file, so
+    // there is no extension to match on.
+    static const char* kHosts[] = {"youtube.com", "youtu.be",  "vimeo.com",
+                                   "twitch.tv",   "dailymotion.com", "soundcloud.com",
+                                   "streamable.com", "bitchute.com", "odysee.com"};
+    for (const char* h : kHosts) {
+        if (u.find(h) != std::string::npos)
+            return true;
+    }
+    return false;
 }
 
 // Minimal ghost close button in the panel's top-right corner. Call right after
@@ -1832,6 +1843,7 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                     app.filePath[0] = '\0';
                     app.dirty = true;
                     forceChatScroll = true;
+                    chatSeenCount = app.chat.size(); // our own message is not "unread"
                 }
             }
             ImGui::Separator();
@@ -1982,6 +1994,15 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                 focusChatInput = true;
                 forceChatScroll = true;
             }
+            // Minimal chat scrollbar: no track, a thin translucent thumb that
+            // only firms up on hover. Pushed around the whole child because the
+            // scrollbar is drawn at EndChild time.
+            ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, tune(6.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarRounding, tune(3.0f));
+            ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, ImVec4(1, 1, 1, 0.14f));
+            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, ImVec4(1, 1, 1, 0.28f));
+            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, ImVec4(1, 1, 1, 0.40f));
             ImGui::BeginChild("ChatScroll", ImVec2(0, -bottomReserve), false);
             ImDrawList* drawList = ImGui::GetWindowDrawList();
             const ImVec2 chatScrollScreenPos = ImGui::GetWindowPos();
@@ -2132,11 +2153,19 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                 ImGui::TextDisabled("%s", hi2);
             }
             // Where the "new" divider goes, captured before chatSeenCount is
-            // advanced further down this frame.
-            const int unreadDividerIdx =
+            // advanced further down this frame. Never mark our own message as
+            // unread: sending grows the deque a frame before chatSeenCount
+            // catches up, which flashed an accent rule above what we just sent.
+            int unreadDividerIdx =
                 (chatUnreadCount > 0 && chatSeenCount < app.chat.size() && chatSeenCount > 0)
                     ? static_cast<int>(chatSeenCount)
                     : -1;
+            if (unreadDividerIdx >= 0 && unreadDividerIdx < chatN) {
+                const std::string& firstUnseen = app.chat[static_cast<size_t>(unreadDividerIdx)].who;
+                if (firstUnseen == "You" ||
+                    (app.nickname[0] != '\0' && firstUnseen == app.nickname))
+                    unreadDividerIdx = -1;
+            }
             for (int i = 0; i < chatN; ++i) {
                 ChatLine& line = app.chat[static_cast<size_t>(i)];
                 ImGui::PushID(i);
@@ -2561,6 +2590,8 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
             }
             chatPrevScrollMax = ImGui::GetScrollMaxY();
             ImGui::EndChild();
+            ImGui::PopStyleColor(4); // chat scrollbar
+            ImGui::PopStyleVar(2);
             lastChatCount = app.chat.size();
 
             const float sendW = ImGui::CalcTextSize("Send").x + ImGui::GetStyle().FramePadding.x * 2.0f;
@@ -2726,6 +2757,7 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                     app.chatInput[0] = '\0';
                     app.dirty = true;
                     forceChatScroll = true;
+                    chatSeenCount = app.chat.size(); // our own message is not "unread"
                 }
                 focusChatInput = true;
             }

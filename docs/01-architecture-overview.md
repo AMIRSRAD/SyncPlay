@@ -58,7 +58,10 @@ the resulting authoritative `state`, which the guest then applies. This is gated
 
 **Playback**
 - Local video through libmpv (MKV/MP4/MOV/AVI/WebM), GPU decode (`hwdec=auto-copy-safe`).
-- Network streams by URL (`Ctrl+U` / context menu): direct media, HLS, DASH.
+- Network streams by URL (`Ctrl+U` / paste / context menu): direct media, HLS, DASH,
+  plus **page URLs (YouTube, Vimeo, Twitch) resolved with bundled yt-dlp**.
+- Streams recover themselves: ffmpeg reconnect, watchdog reload at the last good
+  position, live-edge rejoin for live sources (see 02).
 - Playlist/queue: multi-file drag-drop + multi-select, next/prev, auto-advance.
 - Resume where you left off (mpv watch-later, saved every 5 s and on quit).
 - Subtitle + audio track controls; subtitle styling (font/size/color/position/outline).
@@ -74,7 +77,11 @@ the resulting authoritative `state`, which the guest then applies. This is gated
 - Floating **emoji reactions** relayed to everyone over the video.
 - Chunked file sharing (128 KB chunks, ≤2 GB, SHA-1, → Downloads) + combined Files view.
 - Optional 1:1 voice via the relay (miniaudio capture/playback).
-- `syncplay://` invite links (registered per-user + by installer) that auto-join.
+- `syncplay://` invite links (registered per-user + by installer). The linked URL is
+  untrusted, so joining is **confirmed in a dialog**, never automatic (see 05).
+- Peer roster by nickname (join/leave announced by name) and a `buffering` indicator
+  showing when another peer's stream stalls.
+- First-run nickname prompt.
 
 **Interface & platform**
 - Dynamic UI accent sampled from the video's dominant colour (toggle in Settings).

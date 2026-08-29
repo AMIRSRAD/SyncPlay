@@ -28,7 +28,7 @@
 
 | `type` | Direction | Fields (besides `type`,`code`) | Meaning |
 |---|---|---|---|
-| `join` | client → server | `role`, `mode` | Join/identify on a session |
+| `join` | client → server | `role`, `mode`, `name` | Join/identify on a session (`name` = display nickname) |
 | `state` | host → guests | `timestamp`, `playing`, `speed`, `seq`, `lat` | Authoritative playback state (+ host one-way latency) |
 | `file` | host → guests | `size`, `duration`, `hash` | Source identity for verification (local hash or `url:<link>`) |
 | `open_url` | host → guests | `url` | Host is sharing a network stream URL (guest consent-prompts) |
@@ -44,7 +44,7 @@
 | `relay_voice_start` | peer → peer | — | Begin voice |
 | `relay_voice_stop` | peer → peer | — | End voice |
 | `relay_voice_frame` | peer → peer | `data` (base64 PCM) | One audio frame |
-| `peer_update` | server → clients | `host` (bool), `guests` (int) | Presence update |
+| `peer_update` | server → clients | `host` (bool), `guests` (int), `names` (array), `hostName` | Presence update + roster |
 
 > The internal field is `timestamp` on the wire; conceptually it is the playback
 > position in seconds (see `SyncState.time` in [04-sync-algorithm.md](04-sync-algorithm.md)).
@@ -57,6 +57,24 @@ which mis-attributed messages once more than one guest was connected and broke o
 nicknames containing `": "`. Messages from those older peers arrive with empty
 `sender`/`id`, and the receiver falls back to parsing the `"nick: msg"` prefix, so
 mixed-version sessions still work. `id` also keys future reply/reaction features.
+
+### Peer roster
+
+`join` carries the sender's nickname as `name`; the server keeps it per socket and
+echoes the whole roster on every `peer_update`: `names` is the guest list (index-aligned
+with `guests`) and `hostName` is the host. Entries are empty strings for peers whose
+client predates the field — render those as "Guest".
+
+Two details a port must get right:
+
+- **`names` contains you.** The server sends the same guest list to everyone, so a guest
+  must drop exactly one entry matching its own nickname before diffing — dropping every
+  match would hide a peer who happens to share your name.
+- **Renames re-send `join`.** Changing the nickname mid-session re-announces on the same
+  socket; the server updates the existing peer rather than adding a new one.
+
+Clients diff successive rosters to announce joins and departures by name. A departure is
+only visible through that diff — there is no explicit leave message.
 
 ## Server authorization rules (`onTextMessage`)
 
@@ -82,8 +100,18 @@ OpenSubtitles). Off by default — all connections are then direct.
 ## Invite links
 
 `syncplay://join?code=<code>&url=<ws-url>` deep links (produced by "Copy Session
-Link", registered per-user at startup and by the installer). Launching one parses
-the query and auto-joins as guest. See [03-subsystem-map.md](03-subsystem-map.md).
+Link", registered per-user at startup and by the installer). See
+[03-subsystem-map.md](03-subsystem-map.md).
+
+**The `url` is untrusted.** A link can come from any web page, chat message or QR
+code, and joining makes that relay authoritative over local playback (it drives
+play/pause/seek/speed, injects chat, and can raise the `open_url` prompt).
+`ParseSyncplayLink` therefore rejects any `url` that is not `ws`/`wss`/`http`/`https`
+or exceeds 2048 bytes, and **neither entry path joins on its own** — both the
+cold-start and the already-running (`WM_COPYDATA`) paths stage the invite behind a
+consent dialog naming the host and code, which additionally warns when accepting
+would disconnect an active session. A reimplementation should gate invites the same
+way; the browser's own "open this app?" prompt names the application, not the relay.
 
 ## Client robustness
 
@@ -113,8 +141,10 @@ in-order chunks (`index == expectedChunk`), `receivedChunks < totalChunks`,
 when `share_done` carries a `sha1` (optional — treated as OK when empty). The output
 path is chosen by `resolveSharePath` (Downloads + de-dup).
 
-> ⚠️ `resolveSharePath` does **not** sanitize the remote-supplied name → path
-> traversal / arbitrary write. See [06-findings-and-issues.md](06-findings-and-issues.md).
+> The remote-supplied name is sanitized by `sanitizeShareFileName` (reduced to a bare
+> filename; separators, drive letters and `..` stripped) before `resolveSharePath`
+> joins it to Downloads. Any port of this protocol must do the same — an unsanitized
+> name is an arbitrary-file-write hole. See [06-findings-and-issues.md](06-findings-and-issues.md) item 1.
 
 ## Security model (as implemented)
 

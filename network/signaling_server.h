@@ -45,6 +45,8 @@ private:
     struct PeerInfo {
         std::string code;
         std::string role;
+        // Display nickname sent with `join`; empty for peers that predate it.
+        std::string name;
         std::shared_ptr<rtc::WebSocket> socket;
     };
 

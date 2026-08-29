@@ -58,10 +58,13 @@ struct EventToast {
 
 // One entry of the "Continue watching" list shown on the idle screen.
 struct RecentMedia {
-    std::string path;      // UTF-8 absolute path
+    std::string path;      // UTF-8 absolute path, or a stream/page URL
     double position = 0.0; // last playback position (seconds)
     double duration = 0.0; // media duration if known (seconds)
     int64_t lastWatched = 0; // unix time of last playback
+    // Display name. For yt-dlp page URLs the path is unreadable
+    // ("youtube.com/watch?v=..."), so mpv's media-title is stored here.
+    std::string title;
 };
 
 struct AppState {

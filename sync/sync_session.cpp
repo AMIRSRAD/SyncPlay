@@ -100,8 +100,10 @@ SyncSession::SyncSession(PlaybackController* player)
     m_signalingClient.setRelayBufferingCallback([this](const std::string& sender, bool active) {
         onRelayBuffering(sender, active);
     });
-    m_signalingClient.setPeerUpdateCallback([this](bool hostOnline, int guestCount) {
-        onRelayPeerUpdate(hostOnline, guestCount);
+    m_signalingClient.setPeerUpdateCallback([this](bool hostOnline, int guestCount,
+                                                   const std::vector<std::string>& guestNames,
+                                                   const std::string& hostName) {
+        onRelayPeerUpdate(hostOnline, guestCount, guestNames, hostName);
     });
     m_signalingClient.setConnectionStateCallback([this]() {
         onConnectionStateChanged();
@@ -144,6 +146,9 @@ SyncSession::SyncSession(PlaybackController* player)
 
 void SyncSession::setNickname(const std::string& nickname) {
     m_nickname = Trim(nickname);
+    // Peers identify us by this in the roster ("X joined"), so keep the
+    // server's copy in step — including renames mid-session.
+    m_signalingClient.setDisplayName(m_nickname.empty() ? std::string("Guest") : m_nickname);
 }
 
 void SyncSession::setNetworkProxy(const std::string& url) {
@@ -234,6 +239,8 @@ void SyncSession::startHostSession() {
     m_remoteSpeedKnown = false;
     m_localBuffering = false;
     m_bufferingPeers.clear();
+    m_peerNames.clear();
+    m_peerNamesKnown = false;
 
     m_signalingServer.setPreferredInterface(m_selectedInterfaceAddress);
     if (!m_signalingServer.isRunning() &&
@@ -276,6 +283,8 @@ void SyncSession::joinSession(const std::string& url, const std::string& code) {
     m_remoteSpeedKnown = false;
     m_localBuffering = false;
     m_bufferingPeers.clear();
+    m_peerNames.clear();
+    m_peerNamesKnown = false;
 
     const std::string trimmedUrl = Trim(url);
     const std::string trimmedCode = Trim(code);
@@ -308,6 +317,8 @@ void SyncSession::disconnectSession() {
     m_remoteSpeedKnown = false;
     m_localBuffering = false;
     m_bufferingPeers.clear();
+    m_peerNames.clear();
+    m_peerNamesKnown = false;
     m_remoteFile.valid = false;
     m_fileVerified = false;
     m_fileVerificationMessage = "Waiting for peer file info";
@@ -737,23 +748,49 @@ void SyncSession::onRelayState(double time, bool playing, double speed, uint64_t
         m_allowImmediateSeekUntil = std::chrono::steady_clock::time_point{};
 }
 
-void SyncSession::onRelayPeerUpdate(bool hostOnline, int guestCount) {
+void SyncSession::onRelayPeerUpdate(bool hostOnline, int guestCount,
+                                    const std::vector<std::string>& guestNames,
+                                    const std::string& hostName) {
     const bool prevHost = m_relayHostOnline;
     const int prevGuest = m_relayGuestCount;
     m_relayHostOnline = hostOnline;
     m_relayGuestCount = guestCount;
 
-    if (m_hostingSession) {
-        if (guestCount > prevGuest)
-            dispatchAction("Guest joined");
-        if (guestCount < prevGuest)
-            dispatchAction("Guest left");
-    } else {
-        if (hostOnline && !prevHost)
-            dispatchAction("Host joined");
-        if (!hostOnline && prevHost)
-            dispatchAction("Host left");
+    // Build the roster as seen from here: everyone except ourselves. The host
+    // sees guests; a guest sees the host plus the other guests.
+    const std::string self = m_nickname.empty() ? std::string("Guest") : m_nickname;
+    std::vector<std::string> roster;
+    bool selfSkipped = false;
+    if (!m_hostingSession && hostOnline)
+        roster.push_back(hostName.empty() ? std::string("Host") : hostName);
+    for (const auto& name : guestNames) {
+        const std::string label = name.empty() ? std::string("Guest") : name;
+        // Our own entry appears in the guest list; drop exactly one match so a
+        // peer that happens to share our nickname is still announced.
+        if (!m_hostingSession && !selfSkipped && label == self) {
+            selfSkipped = true;
+            continue;
+        }
+        roster.push_back(label);
     }
+
+    if (m_peerNamesKnown) {
+        std::vector<std::string> remaining = m_peerNames;
+        for (const auto& name : roster) {
+            const auto it = std::find(remaining.begin(), remaining.end(), name);
+            if (it != remaining.end())
+                remaining.erase(it); // still present
+            else
+                dispatchAction(name + " joined");
+        }
+        for (const auto& gone : remaining)
+            dispatchAction(gone + " left");
+    } else if (!m_hostingSession && hostOnline && !prevHost) {
+        // First roster as a guest: announce the host we just connected to.
+        dispatchAction((hostName.empty() ? std::string("Host") : hostName) + " joined");
+    }
+    m_peerNames = roster;
+    m_peerNamesKnown = true;
 
     // A departed peer can't retract its "buffering" flag; we don't know which
     // nickname left, so drop them all rather than show a stale pill forever.

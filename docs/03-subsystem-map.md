@@ -140,8 +140,12 @@ The heart of the app — see [04-sync-algorithm.md](04-sync-algorithm.md).
   (JSON at `%APPDATA%/SyncPlay/config.json`), `computePartialHashHexUtf8` (SHA-1 of
   first 2 MB), and `format_time`.
   - `ChatLine` carries who/text/time/kind/status/file fields + runtime-only
-    `appearAt` (entrance animation).
-  - `EventToast { text, ttl, addedAt }`; `RecentMedia { path, position, duration, lastWatched }`.
+    `appearAt` (entrance animation), `epochSec` (date dividers) and lazily-scanned
+    `inlineLinks` / `inlineStamps` (link and video-timestamp chips), plus `msgId`
+    from the structured chat protocol.
+  - `EventToast { text, ttl, addedAt }`; `RecentMedia { path, position, duration,
+    lastWatched, title }` (`title` holds mpv's `media-title` for page URLs, which have
+    no readable filename).
 - **`panels.{h,cpp}`** — the right-side panels (Settings / Session / Call / Chat+Files
   / Subs) extracted out of `main.cpp` into standalone `Draw*Panel(PanelContext&)`
   functions. `PanelContext` is a per-frame bundle of references + callbacks the main

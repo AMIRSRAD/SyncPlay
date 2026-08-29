@@ -298,7 +298,7 @@ void SignalingServer::onClientConnected(const std::shared_ptr<rtc::WebSocket>& s
     if (!socket)
         return;
     rtc::WebSocket* raw = socket.get();
-    m_peers[raw] = {std::string(), std::string(), socket};
+    m_peers[raw] = {std::string(), std::string(), std::string(), socket};
     LogInfo("signaling") << "Client connected " << raw << std::endl;
 
     socket->onMessage({}, [this, raw](rtc::string text) {
@@ -378,6 +378,9 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
         std::string code = Trim(j.value("code", std::string()));
         std::string role = ToLower(Trim(j.value("role", std::string())));
         std::string mode = normalizeMode(j.value("mode", std::string("relay")));
+        std::string name = Trim(j.value("name", std::string()));
+        if (name.size() > 64)
+            name.resize(64);
         LogInfo("signaling") << "Join request role " << role
                              << " code " << code
                              << " mode " << mode
@@ -428,6 +431,7 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
         PeerInfo& info = m_peers[socket];
         info.code = code;
         info.role = role;
+        info.name = name;
         LogInfo("signaling") << "Join " << role << " " << code << " mode " << session->mode << std::endl;
         sendPeerUpdate(session);
         return;
@@ -579,10 +583,25 @@ void SignalingServer::sendPeerUpdate(const std::shared_ptr<Session>& session) {
     if (!session)
         return;
     const int guestCount = static_cast<int>(session->guests.size());
+    // Roster: peers are announced by name rather than as "Guest". Nameless
+    // entries are peers from before `join` carried a nickname.
+    const auto nameOf = [this](const std::shared_ptr<rtc::WebSocket>& sock) {
+        if (!sock)
+            return std::string();
+        const auto it = m_peers.find(sock.get());
+        return it == m_peers.end() ? std::string() : it->second.name;
+    };
+    nlohmann::json guestNames = nlohmann::json::array();
+    for (const auto& guest : session->guests)
+        guestNames.push_back(nameOf(guest));
+    const std::string hostName = nameOf(session->host);
+
     nlohmann::json hostPayload{
             {"type", "peer_update"},
             {"host", true},
-            {"guests", guestCount}
+            {"guests", guestCount},
+            {"names", guestNames},
+            {"hostName", hostName}
     };
     if (session->host)
         session->host->send(hostPayload.dump());
@@ -590,7 +609,9 @@ void SignalingServer::sendPeerUpdate(const std::shared_ptr<Session>& session) {
     nlohmann::json guestPayload{
             {"type", "peer_update"},
             {"host", session->host != nullptr},
-            {"guests", guestCount}
+            {"guests", guestCount},
+            {"names", guestNames},
+            {"hostName", hostName}
     };
     const std::string payload = guestPayload.dump();
     for (const auto& guest : session->guests) {

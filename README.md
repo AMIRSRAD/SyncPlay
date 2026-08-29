@@ -21,6 +21,10 @@ host-relay server.
 - **Network streams by URL** — paste a link with `Ctrl+V`, press `Ctrl+U`, use the
   idle-screen field, or right-click → *Open URL…*: direct media links, HLS
   (`.m3u8`), DASH, internet radio — anything mpv/ffmpeg can play.
+- **YouTube, Vimeo, Twitch and friends** — page links are resolved with
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp), which ships with the installer.
+  Watch them together in sync like any other source. (Building from source? Put
+  `yt-dlp.exe` next to `SyncPlay.exe`, in `%APPDATA%/SyncPlay`, or on `PATH`.)
 - **Streams recover themselves** — dropped or stalled connections reconnect
   automatically and resume at the last good position, instead of freezing.
 - Playlist / queue panel: drag-drop multiple files (or multi-select),

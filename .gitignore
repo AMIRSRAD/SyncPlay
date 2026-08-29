@@ -8,6 +8,8 @@
 # Installer packaging artifacts (scripts are tracked; staged binaries + output aren't)
 /packaging/stage/
 /packaging/dist/
+# Downloaded yt-dlp binary, cached between installer builds
+/packaging/tools/
 
 # CMake generated files
 CMakeCache.txt

@@ -96,6 +96,7 @@ void load_config(AppState& app, float* volume, float* speed) {
             r.position = e.value("position", 0.0);
             r.duration = e.value("duration", 0.0);
             r.lastWatched = e.value("lastWatched", static_cast<int64_t>(0));
+            r.title = e.value("title", std::string());
             if (!r.path.empty())
                 app.recentMedia.push_back(std::move(r));
             if (app.recentMedia.size() >= 8)
@@ -177,7 +178,8 @@ void save_config(const AppState& app, float volume, float speed) {
             recents.push_back({{"path", r.path},
                                {"position", r.position},
                                {"duration", r.duration},
-                               {"lastWatched", r.lastWatched}});
+                               {"lastWatched", r.lastWatched},
+                               {"title", r.title}});
         }
         j["recentMedia"] = recents;
     }

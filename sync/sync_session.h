@@ -131,7 +131,9 @@ public:
 
 private:
     void onRelayState(double time, bool playing, double speed, uint64_t seq, double hostLatency);
-    void onRelayPeerUpdate(bool hostOnline, int guestCount);
+    void onRelayPeerUpdate(bool hostOnline, int guestCount,
+                           const std::vector<std::string>& guestNames,
+                           const std::string& hostName);
     void onConnectionStateChanged();
     void onRelayIntent(const std::string& action, double value);
     void onRelayBuffering(const std::string& sender, bool active);
@@ -232,6 +234,9 @@ private:
     bool m_stateBroadcastSuppressed = false;
     bool m_localBuffering = false;
     std::vector<std::string> m_bufferingPeers;
+    // Last roster seen, diffed to announce who joined/left by name.
+    std::vector<std::string> m_peerNames;
+    bool m_peerNamesKnown = false;
     uint64_t m_localStateSeq = 0;
     uint64_t m_lastRemoteSeq = 0;
     double m_lastRemoteTime = 0.0;

@@ -27,7 +27,11 @@ public:
     using RelayBufferingCallback = std::function<void(const std::string& sender, bool active)>;
     using RelayOpenUrlCallback = std::function<void(const std::string& url)>;
     using RelayIntentCallback = std::function<void(const std::string& action, double value)>;
-    using PeerUpdateCallback = std::function<void(bool hostOnline, int guestCount)>;
+    // guestNames/hostName come from the server roster; entries are empty for
+    // peers whose client predates nicknames in `join`.
+    using PeerUpdateCallback = std::function<void(bool hostOnline, int guestCount,
+                                                  const std::vector<std::string>& guestNames,
+                                                  const std::string& hostName)>;
     using RelayVoiceFrameCallback = std::function<void(const std::vector<uint8_t>& data)>;
     using ShareMetaCallback = std::function<void(const std::string& id,
                                                  const std::string& name,
@@ -63,6 +67,9 @@ public:
                        const std::string& id);
     void sendRelayReaction(const std::string& emoji);
     void sendRelayBuffering(const std::string& sender, bool active);
+    // Display name announced in `join` and echoed back in the peer roster.
+    // Setting it while joined re-announces so peers see the new name.
+    void setDisplayName(const std::string& name);
     void sendRelayOpenUrl(const std::string& url);
     void sendRelayIntent(const std::string& action, double value);
     void sendShareMeta(const std::string& id, const std::string& name, int64_t size, int totalChunks, const std::string& sender);
@@ -111,6 +118,7 @@ private:
     std::string m_pendingJoinRole;
     std::string m_pendingJoinMode;
     std::string m_joinMode;
+    std::string m_displayName;
     std::string m_lastUrl;
     std::string m_proxyUrl;
     bool m_joined = false;

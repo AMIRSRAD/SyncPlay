@@ -72,6 +72,30 @@ foreach ($d in $crtDlls) {
     if (Test-Path $src) { Copy-Item $src $stage }
 }
 
+# yt-dlp: resolves YouTube/Vimeo/Twitch page URLs into playable streams. The app
+# looks for it next to the exe first, so shipping it makes those links work with
+# no setup. Cached in packaging\tools so repeat builds don't re-download.
+# Public domain (Unlicense); ~17 MB.
+$toolsDir = Join-Path $PSScriptRoot "tools"
+$ytDlp = Join-Path $toolsDir "yt-dlp.exe"
+if (-not (Test-Path $ytDlp)) {
+    New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+    Write-Host "==> Downloading yt-dlp (one time, cached in packaging\tools)" -ForegroundColor Cyan
+    try {
+        Invoke-WebRequest "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" `
+            -OutFile $ytDlp -UseBasicParsing
+    } catch {
+        Write-Warning "yt-dlp download failed: $_"
+        Write-Warning "Installer will ship without it; YouTube-style links won't play."
+        Remove-Item $ytDlp -ErrorAction SilentlyContinue
+    }
+}
+if (Test-Path $ytDlp) {
+    $stageTools = Join-Path $stage "tools"
+    New-Item -ItemType Directory -Path $stageTools -Force | Out-Null
+    Copy-Item $ytDlp $stageTools
+}
+
 Write-Host "Staged files:" -ForegroundColor DarkGray
 Get-ChildItem $stage | ForEach-Object { "  {0,-28} {1,8:N0} KB" -f $_.Name, ($_.Length / 1KB) }
 
