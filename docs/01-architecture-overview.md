@@ -79,6 +79,8 @@ the resulting authoritative `state`, which the guest then applies. This is gated
 - Optional 1:1 voice via the relay (miniaudio capture/playback).
 - `syncplay://` invite links (registered per-user + by installer). The linked URL is
   untrusted, so joining is **confirmed in a dialog**, never automatic (see 05).
+  Copied as either a **LAN link** (the private address, default) or an **internet
+  link** (public address, looked up on demand — still needs a port forward).
 - Peer roster by nickname (join/leave announced by name) and a `buffering` indicator
   showing when another peer's stream stalls.
 - First-run nickname prompt.

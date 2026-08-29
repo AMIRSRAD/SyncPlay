@@ -49,6 +49,7 @@ mpv locally (+ `notifyLocalAction`) or sends a guest **intent**.
 | `crash_dump.{h,cpp}` | `InstallCrashHandler` — `SetUnhandledExceptionFilter` + `MiniDumpWriteDump` → `%APPDATA%/SyncPlay/crash-*.dmp` (static buffers only, no CRT/alloc in the handler). |
 | `update_check.{h,cpp}` | Background WinHTTP call to the GitHub Releases API at startup; parses `tag_name`, compares to `SYNCPLAY_VERSION`, exposes the newer version to the UI (toast + About). Silent on any failure. Honours the app proxy. |
 | `net_proxy.{h,cpp}` | `DetectSystemProxy` (reads the Windows/IE proxy via `WinHttpGetIEProxyConfigForCurrentUser`, picks the https/http entry) + `Set/GetAppProxy` (the proxy the app should use; "" = direct). The WinHTTP helpers read it per request. |
+| `public_ip.{h,cpp}` | `StartPublicIpLookup` / `PublicIpAddress` — on-demand WAN address discovery for internet invite links, on a worker thread via WinHTTP (IPv4 echo service first, two fallbacks, result validated as a bare IP literal). Never runs at startup: it discloses the user's IP to a third party, so only an explicit user action triggers it. Honours the app proxy. |
 
 ## `media/` + `render/`
 
