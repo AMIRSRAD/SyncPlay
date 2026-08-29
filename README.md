@@ -116,6 +116,14 @@ The host must be reachable by the guest.
 - Different networks: port forwarding, VPN, or another reachable route is required.
 - Windows Firewall rules are path-specific; a moved/copied `SyncPlay.exe` may need a new rule.
 
+### LAN link vs internet link
+
+The Session panel offers **Copy LAN link** — the default, and what you want when everyone
+is on the same network — and **Copy internet link**, which looks up your public address
+for guests elsewhere. The public address on its own is not enough: your router must
+forward the port below to this PC, or the internet link will not connect. The lookup runs
+only when you click that button, and asks an external service what your address is.
+
 Default port: `49152`
 
 ```powershell

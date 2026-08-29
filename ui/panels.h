@@ -81,6 +81,10 @@ struct PanelContext {
     std::function<void(double)> seekToTime;
     // Builds the syncplay:// invite deep link for the active session ("" if none).
     std::function<std::string()> buildInviteLink;
+    // Copies an invite link using the public (WAN) address, resolving it first if
+    // needed. Separate from buildInviteLink because the lookup is asynchronous and
+    // deliberately on demand (it discloses the IP to a third-party echo service).
+    std::function<void()> copyInternetInviteLink;
     // Load a local file as the current media (loadfile + local-file identity +
     // scrub reset). Used by the playlist panel when the queue is empty.
     std::function<void(const std::wstring&)> playLocalFile;

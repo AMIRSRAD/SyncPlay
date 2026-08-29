@@ -35,6 +35,7 @@ if (WIN32)
             core/crash_dump.cpp
             core/update_check.cpp
             core/net_proxy.cpp
+            core/public_ip.cpp
             sync/sync_session.cpp
             sync/sync_manager.cpp
             network/signaling_client.cpp

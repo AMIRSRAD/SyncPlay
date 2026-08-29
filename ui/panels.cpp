@@ -20,6 +20,7 @@
 #include "panel_utils.h"
 #include "chat_text.h"
 #include "../core/net_proxy.h"
+#include "../core/public_ip.h"
 #include "../core/update_check.h"
 #include "../media/opensubtitles.h"
 #include "../media/mpv_helpers.h"
@@ -764,12 +765,12 @@ void DrawSessionPanel(PanelContext& ctx) {
                 // Action row: invite link / URL / disconnect.
                 {
                     const float btnW = (contentW - ImGui::GetStyle().ItemSpacing.x * 2.0f) / 3.0f;
-                    if (ImGui::Button("Copy invite link", ImVec2(btnW, 0.0f))) {
+                    if (ImGui::Button("Copy LAN link", ImVec2(btnW, 0.0f))) {
                         const std::string link = ctx.buildInviteLink ? ctx.buildInviteLink()
                                                                      : std::string();
                         if (!link.empty()) {
                             ImGui::SetClipboardText(link.c_str());
-                            app.events.push_back({"Invite link copied", 1.5f});
+                            app.events.push_back({"LAN invite link copied", 1.5f});
                         } else {
                             app.events.push_back({"No session link", 1.5f});
                         }
@@ -791,6 +792,33 @@ void DrawSessionPanel(PanelContext& ctx) {
                         app.sessionHint = session.hintText();
                     }
                     ImGui::PopStyleColor(2);
+
+                    // Off-LAN invites need the public address, which the LAN URL
+                    // never carries. Kept as a separate action (and host-only)
+                    // because it triggers an outside lookup and needs the port
+                    // forwarded to work.
+                    if (session.isHost()) {
+                        const bool looking = PublicIpLookupInProgress();
+                        if (looking)
+                            ImGui::BeginDisabled();
+                        if (ImGui::Button(looking ? "Finding internet address..."
+                                                  : "Copy internet link",
+                                          ImVec2(contentW, 0.0f)) &&
+                            ctx.copyInternetInviteLink)
+                            ctx.copyInternetInviteLink();
+                        if (looking)
+                            ImGui::EndDisabled();
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip(
+                                "For guests outside your network.\n"
+                                "Your router must forward this port to this PC,\n"
+                                "otherwise the link will not connect.");
+                        const std::string wan = PublicIpAddress();
+                        if (!wan.empty())
+                            ImGui::TextDisabled("Internet address: %s", wan.c_str());
+                        else if (PublicIpLookupFailed())
+                            ImGui::TextDisabled("Internet address unavailable");
+                    }
                 }
 
                 PanelSection("Details");

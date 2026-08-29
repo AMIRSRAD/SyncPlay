@@ -10,6 +10,7 @@
 #include "core/utf.h"
 #include "core/crash_dump.h"
 #include "core/net_proxy.h"
+#include "core/public_ip.h"
 #include "core/update_check.h"
 #include "core/logging.h"
 
@@ -2038,6 +2039,60 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         return link;
     };
 
+    // Invite link pointing at the public (WAN) address, for guests off the LAN.
+    // The lookup is asynchronous and only ever started by an explicit user
+    // action, since it discloses this machine's IP to an outside service.
+    //
+    // Note this only fixes the *address*: inbound TCP on the signaling port
+    // still has to reach this machine, so the toast says what else is needed
+    // rather than implying the link will work by itself.
+    // Set when the user asked for an internet link before the lookup finished;
+    // the frame loop copies it as soon as the address arrives.
+    static bool copyInternetLinkWhenReady = false;
+
+    auto internetInviteLink = [&]() -> std::string {
+        const std::string code = session.sessionCode();
+        const std::string publicIp = PublicIpAddress();
+        if (code.empty() || publicIp.empty())
+            return {};
+        // Take the port from the advertised URL rather than the configured one:
+        // if the preferred port was busy the server bound a different one.
+        int port = app.signalingPort > 0 ? app.signalingPort : 49152;
+        const std::string local = session.serverUrl();
+        const size_t colon = local.rfind(':');
+        if (colon != std::string::npos) {
+            const int parsed = std::atoi(local.c_str() + colon + 1);
+            if (parsed > 0 && parsed < 65536)
+                port = parsed;
+        }
+        // An IPv6 literal must be bracketed inside a URL authority, or the
+        // colons are parsed as a port separator. (Some echo services answer
+        // with IPv6 even when IPv4 is available.)
+        const std::string hostPart = publicIp.find(':') != std::string::npos
+                                         ? "[" + publicIp + "]"
+                                         : publicIp;
+        return "syncplay://join?code=" + UrlEncodeComponent(code) + "&url=" +
+               UrlEncodeComponent("ws://" + hostPart + ":" + std::to_string(port));
+    };
+
+    auto copyInternetInviteLink = [&]() {
+        if (session.sessionCode().empty()) {
+            app.events.push_back({"Start a session first", 2.5f});
+            return;
+        }
+        const std::string link = internetInviteLink();
+        if (link.empty()) {
+            StartPublicIpLookup();
+            copyInternetLinkWhenReady = true;
+            app.events.push_back({"Finding your internet address...", 3.0f});
+            return;
+        }
+        ImGui::SetClipboardText(link.c_str());
+        app.events.push_back({"Internet link copied - the router must forward this "
+                              "port to this PC",
+                              6.0f});
+    };
+
     // Maintain the "Continue watching" list: move/insert `path` at the front
     // with its latest position. Called on file load and every few seconds of
     // playback (alongside the watch-later save).
@@ -2614,6 +2669,21 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
             if (streamReconnecting && streamRetryAt > 0.0 && nowT >= streamRetryAt) {
                 streamRetryAt = -1.0;
                 loadStreamUrl(streamUrl, streamIsLive ? -1.0 : streamResumePos);
+            }
+        }
+
+        // The user asked for an internet link while the address lookup was still
+        // running; finish the copy now that it has landed.
+        if (copyInternetLinkWhenReady && !PublicIpLookupInProgress()) {
+            copyInternetLinkWhenReady = false;
+            const std::string link = internetInviteLink();
+            if (link.empty()) {
+                app.events.push_back({"Could not find your internet address", 4.0f});
+            } else {
+                ImGui::SetClipboardText(link.c_str());
+                app.events.push_back({"Internet link copied - the router must forward "
+                                      "this port to this PC",
+                                      6.0f});
             }
         }
 
@@ -4409,6 +4479,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
             openNetworkUrl,
             seekToAbsolute,
             buildInviteLink,
+            copyInternetInviteLink,
             playLocalFile,
         };
         auto clampPanelToArea = [&](float* pos, float* size, float minW, float minH, float maxW, float maxH) {
@@ -4733,6 +4804,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                     pushOsd("No session link");
                 }
             }
+            if (session.sessionActive() && session.isHost() &&
+                ImGui::MenuItem((ICON_SESSION + "  Copy Internet Link").c_str()))
+                copyInternetInviteLink();
             ImGui::EndPopup();
         }
         ImGui::PopStyleVar(4);

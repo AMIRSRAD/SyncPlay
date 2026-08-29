@@ -113,6 +113,27 @@ consent dialog naming the host and code, which additionally warns when accepting
 would disconnect an active session. A reimplementation should gate invites the same
 way; the browser's own "open this app?" prompt names the application, not the relay.
 
+
+### LAN vs internet links
+
+`serverUrl()` deliberately advertises a **private LAN address** — correct for the common
+case, useless to someone off the network. "Copy internet link" (host only) builds the
+same deep link against the public address instead, discovered on demand by asking a
+plain-text IP echo service over HTTPS (`core/public_ip.cpp`, IPv4 endpoint first).
+
+Three things this deliberately does **not** do:
+
+- **It is not started at startup.** The lookup discloses the user's IP to a third party,
+  so it only runs when the user explicitly asks for an internet link.
+- **It does not make the host reachable.** The address is only half the problem: inbound
+  TCP on the signaling port still has to arrive, which needs a port forward (or UPnP,
+  not implemented). The UI says so rather than implying the link will just work.
+- **It does not replace the LAN link.** Both are offered; substituting the public address
+  everywhere would break the LAN case, where it is usually unroutable from inside.
+
+An IPv6 result is bracketed (`ws://[2a00:…]:49152`) — unbracketed colons in a URL
+authority parse as a port separator.
+
 ## Client robustness
 
 - All libdatachannel callbacks (`onOpen/onClosed/onError/onMessage`) are pushed onto
