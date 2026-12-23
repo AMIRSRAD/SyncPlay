@@ -36,6 +36,12 @@ The host **also** sends immediately on any local control action
 (`notifyLocalAction` → `sendStateNow`) and right after a guest joins, so changes
 propagate without waiting for the 1500 ms timer.
 
+**Seeks are sent when they land, not when they are requested.** mpv keeps returning the old
+`time-pos` until then, so an immediate broadcast carried the wrong position, and a paused
+host never sent a correction. The app calls `notifyLocalAction` on
+`MPV_EVENT_PLAYBACK_RESTART`. A port whose player reports the target at once can send
+immediately.
+
 > ⚠️ The host only broadcasts **while playing**. A pause is propagated by the single
 > immediate send at the moment of pausing — there is no pause heartbeat/re-send, so a
 > dropped pause packet can leave a guest still playing.

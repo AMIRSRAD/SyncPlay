@@ -60,6 +60,8 @@ private:
         // playback state and chat never queue behind a large transfer.
         std::deque<std::string> shareQueue;
         size_t shareQueuedBytes = 0;
+        // We asked this sender to hold its file until slower peers catch up.
+        bool sharePaused = false;
     };
 
     void onClientConnected(const std::shared_ptr<rtc::WebSocket>& socket);
@@ -71,6 +73,7 @@ private:
     void recordWrongCode(const std::string& address);
     void queueShare(rtc::WebSocket* socket, const std::string& payload);
     void flushShareQueues();
+    void setSharePaused(PeerInfo& sender, bool paused);
 
     std::string generateCode() const;
     std::string resolveLocalAddress() const;

@@ -56,7 +56,17 @@ inline std::mutex& LogMutex() {
 }
 
 inline std::ofstream& LogFile() {
-    static std::ofstream file(LogFilePath(), std::ios::app);
+    static std::ofstream file = [] {
+        const std::filesystem::path path = LogFilePath();
+        // Keep one previous log and start afresh, so it cannot grow forever.
+        std::error_code ec;
+        if (std::filesystem::file_size(path, ec) > 10 * 1024 * 1024 && !ec) {
+            std::filesystem::path old = path;
+            old.replace_extension(".old.log");
+            std::filesystem::rename(path, old, ec);
+        }
+        return std::ofstream(path, std::ios::app);
+    }();
     return file;
 }
 

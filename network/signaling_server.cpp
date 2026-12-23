@@ -9,6 +9,7 @@
 #include "../core/logging.h"
 #include "../core/string_utils.h"
 #include "../core/utf.h"
+#include "safe_send.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -168,6 +169,11 @@ SignalingServer::~SignalingServer() {
 }
 
 namespace {
+// Codes and passwords ignore case: join boxes only type capitals.
+std::string codeKey(const std::string& code) {
+    return ToLower(Trim(code));
+}
+
 constexpr int kMaxWrongCodes = 10;
 constexpr auto kWrongCodeWindow = std::chrono::minutes(5);
 
@@ -268,7 +274,7 @@ std::string SignalingServer::createSession() {
     std::string code;
     do {
         code = generateCode();
-    } while (m_sessions.find(code) != m_sessions.end());
+    } while (m_sessions.find(codeKey(code)) != m_sessions.end());
 
     auto session = std::make_shared<Session>();
     session->codes.push_back(code);
@@ -277,20 +283,20 @@ std::string SignalingServer::createSession() {
     std::random_device rng;
     for (int i = 0; i < 32; ++i)
         session->hostKey.push_back(hex[rng() & 15u]);
-    m_sessions[code] = session;
+    m_sessions[codeKey(code)] = session;
     return code;
 }
 
 std::string SignalingServer::hostKey(const std::string& code) const {
-    const auto it = m_sessions.find(code);
+    const auto it = m_sessions.find(codeKey(code));
     return it == m_sessions.end() || !it->second ? std::string() : it->second->hostKey;
 }
 
 bool SignalingServer::addAlias(const std::string& alias, const std::string& targetCode) {
-    const std::string trimmed = Trim(alias);
+    const std::string trimmed = codeKey(alias);
     if (trimmed.empty())
         return false;
-    auto targetIt = m_sessions.find(targetCode);
+    auto targetIt = m_sessions.find(codeKey(targetCode));
     if (targetIt == m_sessions.end())
         return false;
 
@@ -373,6 +379,10 @@ void SignalingServer::queueShare(rtc::WebSocket* socket, const std::string& payl
     const auto it = m_peers.find(socket);
     if (it == m_peers.end())
         return;
+    // Senders that ignore share_flow: give up on this peer's copy rather than
+    // run out of memory. It sees the gap and reports a failed transfer.
+    if (it->second.shareQueuedBytes > 256 * 1024 * 1024)
+        return;
     it->second.shareQueue.push_back(payload);
     it->second.shareQueuedBytes += payload.size();
 }
@@ -391,9 +401,22 @@ void SignalingServer::flushShareQueues() {
             peer.shareQueue.pop_front();
             peer.shareQueuedBytes -= payload.size();
             sent += payload.size();
-            peer.socket->send(payload);
+            SafeSend(peer.socket, payload);
         }
     }
+    if (shareBacklogBytes() < 1024 * 1024) {
+        for (auto& entry : m_peers) {
+            if (entry.second.sharePaused)
+                setSharePaused(entry.second, false);
+        }
+    }
+}
+
+void SignalingServer::setSharePaused(PeerInfo& sender, bool paused) {
+    if (sender.sharePaused == paused)
+        return;
+    sender.sharePaused = paused;
+    SafeSend(sender.socket, DumpJson({{"type", "share_flow"}, {"paused", paused}}));
 }
 
 size_t SignalingServer::shareBacklogBytes() const {
@@ -491,12 +514,12 @@ void SignalingServer::handleTextMessage(rtc::WebSocket* socket, const std::strin
         auto pingPeer = m_peers.find(socket);
         if (pingPeer != m_peers.end() && pingPeer->second.socket) {
             j["type"] = "pong";
-            pingPeer->second.socket->send(DumpJson(j));
+            SafeSend(pingPeer->second.socket, DumpJson(j));
         }
         return;
     }
     if (type == "join") {
-        std::string code = Trim(j.value("code", std::string()));
+        std::string code = codeKey(j.value("code", std::string()));
         std::string role = ToLower(Trim(j.value("role", std::string())));
         std::string mode = normalizeMode(j.value("mode", std::string("relay")));
         std::string name = Trim(j.value("name", std::string()));
@@ -515,7 +538,7 @@ void SignalingServer::handleTextMessage(rtc::WebSocket* socket, const std::strin
             return;
         const auto reject = [&](const char* reason) {
             LogWarn("signaling") << "Join rejected; " << reason << std::endl;
-            joining->second.socket->send(DumpJson({{"type", "join_error"}, {"reason", reason}}));
+            SafeSend(joining->second.socket, DumpJson({{"type", "join_error"}, {"reason", reason}}));
         };
         // "address:port"; the port differs per connection.
         std::string address = joining->second.socket->remoteAddress().value_or(std::string());
@@ -616,8 +639,13 @@ void SignalingServer::handleTextMessage(rtc::WebSocket* socket, const std::strin
                     queueShare(guest.get(), payload);
             }
         }
-        LogInfo("signaling") << "Relay share " << type << " for " << info.code
-                             << " from " << info.role << std::endl;
+        // A guest on a fast link would otherwise pile its whole file up in our
+        // memory for a guest on a slow one. (Our own host client asks directly.)
+        if (info.role == "guest" && shareBacklogBytes() > 4 * 1024 * 1024)
+            setSharePaused(peerIt->second, true);
+        if (type != "share_chunk")
+            LogInfo("signaling") << "Relay " << type << " for " << info.code << " from "
+                                 << info.role << std::endl;
         return;
     }
 
@@ -633,7 +661,7 @@ void SignalingServer::handleTextMessage(rtc::WebSocket* socket, const std::strin
         j["code"] = info.code;
         std::string payload = DumpJson(j);
         if (session->host)
-            session->host->send(payload);
+            SafeSend(session->host, payload);
         LogInfo("signaling") << "Relay intent for " << info.code << " from guest" << std::endl;
         return;
     }
@@ -655,20 +683,20 @@ void SignalingServer::handleTextMessage(rtc::WebSocket* socket, const std::strin
             if (info.role == "host") {
                 for (const auto& guest : session->guests) {
                     if (guest)
-                        guest->send(payload);
+                        SafeSend(guest, payload);
                 }
             } else {
                 if (session->host)
-                    session->host->send(payload);
+                    SafeSend(session->host, payload);
                 for (const auto& guest : session->guests) {
                     if (guest && guest.get() != socket)
-                        guest->send(payload);
+                        SafeSend(guest, payload);
                 }
             }
         } else {
             for (const auto& guest : session->guests) {
                 if (guest)
-                    guest->send(payload);
+                    SafeSend(guest, payload);
             }
         }
         LogInfo("signaling") << "Relay " << type << " for " << info.code
@@ -699,10 +727,8 @@ void SignalingServer::handleTextMessage(rtc::WebSocket* socket, const std::strin
 
         j["code"] = info.code;
         const std::string payload = DumpJson(j);
-        target->send(payload);
-        if (type == "relay_voice_frame") {
-            LogDebug("signaling") << "Relay voice frame for " << info.code << std::endl;
-        } else {
+        SafeSend(target, payload);
+        if (type != "relay_voice_frame") {
             LogInfo("signaling") << "Relay " << type << " for " << info.code << std::endl;
         }
         return;
@@ -753,7 +779,7 @@ void SignalingServer::sendPeerUpdate(const std::shared_ptr<Session>& session) {
             {"hostName", hostName}
     };
     if (session->host)
-        session->host->send(DumpJson(hostPayload));
+        SafeSend(session->host, DumpJson(hostPayload));
 
     nlohmann::json guestPayload{
             {"type", "peer_update"},
@@ -765,6 +791,6 @@ void SignalingServer::sendPeerUpdate(const std::shared_ptr<Session>& session) {
     const std::string payload = DumpJson(guestPayload);
     for (const auto& guest : session->guests) {
         if (guest)
-            guest->send(payload);
+            SafeSend(guest, payload);
     }
 }

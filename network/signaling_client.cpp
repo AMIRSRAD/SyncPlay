@@ -8,6 +8,7 @@
 #include "../core/json_utils.h"
 #include "../core/logging.h"
 #include "../core/string_utils.h"
+#include "safe_send.h"
 
 namespace {
 double SteadyNowMs() {
@@ -77,24 +78,34 @@ void SignalingClient::connectToServer(const std::string& url) {
             LogWarn("signaling") << "Invalid proxy " << m_proxyUrl << ": " << e.what() << std::endl;
         }
     }
-    m_socket = std::make_shared<rtc::WebSocket>(wsConfig);
+    wsConfig.connectionTimeout = std::chrono::seconds(12);
+    // The library throws on addresses it cannot parse ("ws://host:abc").
+    try {
+        m_socket = std::make_shared<rtc::WebSocket>(wsConfig);
+    } catch (const std::exception& e) {
+        LogWarn("signaling") << "WebSocket setup failed: " << e.what() << std::endl;
+        setConnectionState("Invalid URL");
+        return;
+    }
+    m_rttSeconds = 0.0;
+    m_sharePaused = false;
     m_socket->onOpen([this, generation]() {
         if (generation != m_generation.load(std::memory_order_relaxed))
             return;
         LogInfo("signaling") << "WebSocket open " << m_lastUrl << std::endl;
-        m_events.push([this]() { onConnected(); });
+        pushEvent(generation, [this]() { onConnected(); });
     });
     m_socket->onClosed([this, generation]() {
         if (generation != m_generation.load(std::memory_order_relaxed))
             return;
         LogInfo("signaling") << "WebSocket closed " << m_lastUrl << std::endl;
-        m_events.push([this]() { onDisconnected(); });
+        pushEvent(generation, [this]() { onDisconnected(); });
     });
     m_socket->onError([this, generation](std::string error) {
         if (generation != m_generation.load(std::memory_order_relaxed))
             return;
         LogWarn("signaling") << "WebSocket error " << error << " " << m_lastUrl << std::endl;
-        m_events.push([this]() { onDisconnected(); });
+        pushEvent(generation, [this]() { onDisconnected(); });
     });
     m_socket->onMessage({}, [this, generation](rtc::string text) {
         if (generation != m_generation.load(std::memory_order_relaxed))
@@ -102,14 +113,30 @@ void SignalingClient::connectToServer(const std::string& url) {
         if (text.empty())
             return;
         const std::string payload = text;
-        m_events.push([this, payload]() {
+        pushEvent(generation, [this, payload]() {
             LogDebug("signaling") << "WebSocket message " << payload.substr(0, 80) << std::endl;
             onTextMessage(payload);
         });
     });
 
     setConnectionState("Connecting");
-    m_socket->open(wsUrl);
+    try {
+        m_socket->open(wsUrl);
+    } catch (const std::exception& e) {
+        LogWarn("signaling") << "Cannot open " << wsUrl << ": " << e.what() << std::endl;
+        m_generation.fetch_add(1, std::memory_order_relaxed);
+        m_socket.reset();
+        setConnectionState("Invalid URL");
+    }
+}
+
+void SignalingClient::pushEvent(uint64_t generation, std::function<void()> fn) {
+    // Checked again when it runs: a message or close already queued from the
+    // connection we just left must not act on the new one.
+    m_events.push([this, generation, fn = std::move(fn)]() {
+        if (generation == m_generation.load(std::memory_order_relaxed))
+            fn();
+    });
 }
 
 void SignalingClient::setProxy(const std::string& url) {
@@ -269,7 +296,7 @@ void SignalingClient::setDisplayName(const std::string& name) {
         j["name"] = m_displayName;
         if (!m_hostKey.empty())
             j["hostKey"] = m_hostKey;
-        m_socket->send(DumpJson(j));
+        SafeSend(m_socket, DumpJson(j));
     }
 }
 
@@ -291,6 +318,10 @@ void SignalingClient::setJoinErrorCallback(JoinErrorCallback cb) {
 
 void SignalingClient::setHostKey(const std::string& key) {
     m_hostKey = key;
+}
+
+bool SignalingClient::sharePaused() const {
+    return m_sharePaused;
 }
 
 size_t SignalingClient::bufferedAmount() const {
@@ -329,6 +360,9 @@ void SignalingClient::onConnected() {
 
 void SignalingClient::onDisconnected() {
     m_joined = false;
+    m_sharePaused = false;
+    if (m_reconnectPending)
+        return; // a failure reports both an error and a close; count it once
     // Unexpected drop mid-session: schedule an auto-rejoin with backoff so a
     // Wi-Fi blip doesn't end the watch party. deliberate disconnect() clears
     // m_autoRejoin before closing, so it never reaches here armed.
@@ -409,7 +443,7 @@ void SignalingClient::onTextMessage(const std::string& message) {
         } else if (type == "open_url") {
             std::string url = j.value("url", "");
             if (!url.empty() && url.size() <= 2048 && m_relayOpenUrlCb)
-                m_relayOpenUrlCb(url);
+                m_relayOpenUrlCb(url, j.value("repeat", false));
         } else if (type == "intent") {
             std::string action = j.value("action", "");
             double value = j.value("value", 0.0);
@@ -435,6 +469,8 @@ void SignalingClient::onTextMessage(const std::string& message) {
             std::string sha1 = j.value("sha1", "");
             if (m_shareDoneCb)
                 m_shareDoneCb(id, sha1);
+        } else if (type == "share_flow") {
+            m_sharePaused = j.value("paused", false);
         } else if (type == "join_error") {
             if (m_joinErrorCb)
                 m_joinErrorCb(j.value("reason", ""));
@@ -486,7 +522,7 @@ void SignalingClient::sendJoinIfReady() {
         j["hostKey"] = m_hostKey;
     std::string payload = DumpJson(j);
     LogInfo("signaling") << "Sending join " << m_pendingJoinRole << " " << m_pendingJoinCode << std::endl;
-    m_socket->send(payload);
+    SafeSend(m_socket, payload);
 
     m_sessionCode = m_pendingJoinCode;
     m_role = m_pendingJoinRole;
@@ -520,7 +556,7 @@ void SignalingClient::sendPing() {
     nlohmann::json j;
     j["type"] = "ping";
     j["t"] = SteadyNowMs();
-    m_socket->send(DumpJson(j));
+    SafeSend(m_socket, DumpJson(j));
 }
 
 double SignalingClient::rttSeconds() const {
@@ -563,7 +599,7 @@ void SignalingClient::sendRelayBuffering(const std::string& sender, bool active)
     // Ephemeral status: never queue. A stale "buffering" replayed after a
     // reconnect would stick on every peer's screen forever.
     if (isConnected() && m_joined && !m_sessionCode.empty())
-        m_socket->send(DumpJson(j));
+        SafeSend(m_socket, DumpJson(j));
 }
 
 void SignalingClient::sendRelayReaction(const std::string& emoji) {
@@ -575,16 +611,18 @@ void SignalingClient::sendRelayReaction(const std::string& emoji) {
     j["emoji"] = emoji;
     // Reactions are ephemeral; drop rather than queue when disconnected.
     if (isConnected() && m_joined && !m_sessionCode.empty())
-        m_socket->send(DumpJson(j));
+        SafeSend(m_socket, DumpJson(j));
 }
 
-void SignalingClient::sendRelayOpenUrl(const std::string& url) {
+void SignalingClient::sendRelayOpenUrl(const std::string& url, bool repeat) {
     if (url.empty() || url.size() > 2048)
         return;
     nlohmann::json j;
     j["type"] = "open_url";
     j["code"] = m_sessionCode;
     j["url"] = url;
+    if (repeat)
+        j["repeat"] = true;
     queueOrSend(DumpJson(j));
 }
 
@@ -632,23 +670,21 @@ void SignalingClient::sendShareDone(const std::string& id, const std::string& sh
 }
 
 void SignalingClient::queueOrSend(const std::string& payload) {
-    if (!isConnected() || !m_joined || m_sessionCode.empty()) {
+    if (!m_joined || m_sessionCode.empty() || !SafeSend(m_socket, payload)) {
         m_pendingOutgoing.push_back(payload);
         LogDebug("signaling") << "Queueing signal; connected "
                                << (m_socket && m_socket->isOpen())
                                << " joined " << m_joined
                                << " code " << m_sessionCode
                                << " pending " << m_pendingOutgoing.size() << std::endl;
-        return;
     }
-    m_socket->send(payload);
 }
 
 void SignalingClient::flushPending() {
     if (!isConnected() || !m_joined || m_sessionCode.empty())
         return;
     for (const auto& payload : m_pendingOutgoing)
-        m_socket->send(payload);
+        SafeSend(m_socket, payload);
     if (!m_pendingOutgoing.empty())
         LogDebug("signaling") << "Flushed pending messages " << m_pendingOutgoing.size() << std::endl;
     m_pendingOutgoing.clear();

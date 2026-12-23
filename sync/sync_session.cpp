@@ -119,7 +119,12 @@ SyncSession::SyncSession(PlaybackController* player)
         if (m_reactionCallback)
             m_reactionCallback(emoji);
     });
-    m_signalingClient.setRelayOpenUrlCallback([this](const std::string& url) {
+    m_signalingClient.setRelayOpenUrlCallback([this](const std::string& url, bool repeat) {
+        // The host repeats its link whenever somebody joins; only newcomers
+        // should be asked, not everyone already watching (or not interested).
+        if (repeat && url == m_offeredUrl)
+            return;
+        m_offeredUrl = url;
         // Guests only; the UI shows a consent prompt before opening anything.
         if (!m_hostingSession && m_openUrlCallback)
             m_openUrlCallback(url);
@@ -272,6 +277,10 @@ void SyncSession::startHostSession() {
     if (m_sessionActive || m_signalingServer.isRunning())
         disconnectSession();
     m_joinError.clear();
+    // Leaving the last session forgot the shared link; if that stream is still
+    // what we are playing, new guests need it.
+    if (m_currentShareUrl.empty() && m_localFile.valid && m_localFile.hash.rfind("url:", 0) == 0)
+        m_currentShareUrl = m_localFile.hash.substr(4);
     m_hostingSession = true;
     m_sessionActive = true;
     m_relayHostOnline = true;
@@ -353,6 +362,8 @@ void SyncSession::joinSession(const std::string& url, const std::string& code) {
     m_serverUrl = trimmedUrl;
     m_sessionCode = trimmedCode;
     m_signalingClient.connectToServer(trimmedUrl);
+    if (!m_sessionActive)
+        return; // unusable address, already reported
     m_signalingClient.joinSession(trimmedCode, "guest", "relay");
     m_sync.setRole(SyncManager::Role::Guest);
     sendFileInfoIfReady();
@@ -360,8 +371,10 @@ void SyncSession::joinSession(const std::string& url, const std::string& code) {
 }
 
 void SyncSession::disconnectSession() {
+    m_sessionActive = false; // first: disconnecting on purpose is not a failure
     m_signalingClient.disconnect();
     m_joinError.clear();
+    m_offeredUrl.clear();
     if (m_signalingServer.isRunning())
         m_signalingServer.stop();
     m_relayVoice.stop();
@@ -484,6 +497,8 @@ bool SyncSession::sendSharedFile(const std::string& path, std::string* outShareI
         return false;
     if (!m_signalingClient.isConnected() || !m_signalingClient.isJoined())
         return false;
+    if (!transportConnected())
+        return false; // nobody would receive it, yet it would show as "Sent"
 
     const std::filesystem::path filePath = PathFromUtf8(trimmed);
     std::error_code ec;
@@ -873,7 +888,7 @@ void SyncSession::onRelayPeerUpdate(bool hostOnline, int guestCount,
         if (guestCount > prevGuest) {
             // Late joiners need the shared stream URL before state makes sense.
             if (!m_currentShareUrl.empty())
-                m_signalingClient.sendRelayOpenUrl(m_currentShareUrl);
+                m_signalingClient.sendRelayOpenUrl(m_currentShareUrl, true);
             sendStateNow();
         }
     }
@@ -885,6 +900,19 @@ void SyncSession::onRelayPeerUpdate(bool hostOnline, int guestCount,
 }
 
 void SyncSession::onConnectionStateChanged() {
+    // Never got in: say so and stop. Once inside, drops are retried instead
+    // ("Reconnecting"), so these two states only ever mean a failed first try.
+    if (m_sessionActive && !m_hostingSession) {
+        const std::string state = m_signalingClient.connectionState();
+        if (state == "Disconnected") {
+            endWithError("Could not reach the host. Check the address, or ask for a new link.");
+            return;
+        }
+        if (state == "Invalid URL") {
+            endWithError("That server address is not valid.");
+            return;
+        }
+    }
     if (m_relayVoice.active() && !voiceAvailable())
         m_relayVoice.stop();
     if (!m_hostingSession && !m_signalingClient.isConnected())
@@ -1120,13 +1148,20 @@ void SyncSession::clearIncomingShares() {
 
 void SyncSession::onJoinRejected(const std::string& reason) {
     LogWarn("session") << "Join refused: " << reason << std::endl;
-    disconnectSession();
-    if (reason == "unknown_code")
-        m_joinError = "No session with that code. Check the code with the host.";
+    const bool wasIn = m_peerNamesKnown; // we had been inside and reconnected
+    if (reason == "unknown_code" && wasIn)
+        endWithError("The host started a new session. Ask for the new code or link.");
+    else if (reason == "unknown_code")
+        endWithError("No session with that code. Check the code with the host.");
     else if (reason == "too_many_attempts")
-        m_joinError = "Too many wrong codes. Try again in 5 minutes.";
+        endWithError("Too many wrong codes. Try again in 5 minutes.");
     else
-        m_joinError = "The host refused the connection.";
+        endWithError("The host refused the connection.");
+}
+
+void SyncSession::endWithError(const std::string& message) {
+    disconnectSession();
+    m_joinError = message;
     updateStatus();
     dispatchAction(m_joinError);
 }
@@ -1140,7 +1175,7 @@ bool SyncSession::onShareSendTick() {
         return false;
     // Go no faster than the network: file data shares one connection with
     // playback state, so an unbounded backlog would hold sync up for minutes.
-    if (m_signalingClient.bufferedAmount() > 64 * 1024 ||
+    if (m_signalingClient.sharePaused() || m_signalingClient.bufferedAmount() > 64 * 1024 ||
         m_signalingServer.shareBacklogBytes() > 1024 * 1024)
         return false;
     const std::string id = m_outgoingQueue.front();
@@ -1239,6 +1274,9 @@ void SyncSession::updateStatus() {
     } else if (conn == "Connecting") {
         m_statusText = "Connecting";
         m_hintText = "Connecting to server...";
+    } else if (conn == "Reconnecting") {
+        m_statusText = "Reconnecting";
+        m_hintText = "Connection lost. Reconnecting...";
     } else if (conn == "Disconnected") {
         m_statusText = "Disconnected";
         m_hintText = "Could not reach server.";
@@ -1290,6 +1328,8 @@ void SyncSession::applyControlIntent(const std::string& action, double value) {
     if (!m_localFile.valid)
         return;
 
+    // Seeks are not broadcast here: the player still reports the old position
+    // until the seek lands, and the app calls notifyLocalAction() then.
     const std::string act = ToLower(Trim(action));
     if (act == "play") {
         m_player->play();
@@ -1298,10 +1338,13 @@ void SyncSession::applyControlIntent(const std::string& action, double value) {
         m_player->pause();
         dispatchAction("Pause");
     } else if (act == "seek") {
-        m_player->seek(value);
+        m_player->seek(std::max(0.0, value));
+        return;
     } else if (act == "seek_delta") {
-        m_player->seek(m_player->currentTime() + value);
+        m_player->seek(std::max(0.0, m_player->currentTime() + value));
+        return;
     } else if (act == "speed") {
+        value = std::clamp(value, 0.25, 4.0);
         m_player->setSpeed(value);
         char buf[32];
         std::snprintf(buf, sizeof(buf), "Speed %.2fx", value);

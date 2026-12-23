@@ -1878,7 +1878,9 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                         line.fileTransferred = 0;
                     } else {
                         line.status = ChatLineStatus::Failed;
-                        line.text = "File share failed";
+                        line.text = session.sessionActive() && !session.transportConnected()
+                                        ? "Nobody is here to receive this file yet"
+                                        : "File share failed";
                     }
                     app.chat.push_back(std::move(line));
                     if (app.chat.size() > 200)

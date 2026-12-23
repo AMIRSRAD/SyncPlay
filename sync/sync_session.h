@@ -166,6 +166,8 @@ private:
     void dropStalledShares();
     void clearIncomingShares();
     void onJoinRejected(const std::string& reason);
+    // Leave, and keep the reason on screen.
+    void endWithError(const std::string& message);
 
     void dispatchChat(const std::string& sender, const std::string& text,
                       const std::string& id);
@@ -283,6 +285,8 @@ private:
     // Network URL currently shared with the session (host side); re-sent to
     // guests that join later. Cleared when a local file takes over.
     std::string m_currentShareUrl;
+    // Guest: the last stream the host offered us in this session.
+    std::string m_offeredUrl;
 
     ChatCallback m_chatCallback;
     ReactionCallback m_reactionCallback;

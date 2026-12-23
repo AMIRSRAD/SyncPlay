@@ -22,6 +22,9 @@
   `0/O/1/I`), generated with a `thread_local mt19937` in `generateCode()`.
 - A guest joins by sending `join` with the code. Codes the server did not create are
   refused with `join_error` / `unknown_code`; the client leaves and tells the user.
+- Codes and session passwords **ignore letter case** on the server (1.3.1), because join
+  boxes only type capitals. Clients still send what the user typed: older hosts compare
+  exactly. The relayed `code` is the server's lowercase key; do not compare against it.
 - Joining as `role:"host"` also needs the session's `hostKey`, a random secret the
   server hands only to the host client in its own process. Knowing the code is not
   enough to take over. When the real host reconnects, its previous socket is closed.
@@ -36,7 +39,7 @@
 | `join_error` | server → client | `reason` | Join refused: `unknown_code`, `not_host` or `too_many_attempts` |
 | `state` | host → guests | `timestamp`, `playing`, `speed`, `seq`, `lat` | Authoritative playback state (+ host one-way latency) |
 | `file` | host → guests | `size`, `duration`, `hash` | Source identity for verification (local hash or `url:<link>`) |
-| `open_url` | host → guests | `url` | Host is sharing a network stream URL (guest consent-prompts) |
+| `open_url` | host → guests | `url`, `repeat?` | Host is sharing a network stream URL (guest consent-prompts). `repeat: true` = sent again because somebody joined |
 | `chat` | any → others | `text`, `sender`, `id` | Chat message |
 | `reaction` | any → others | `emoji` | Ephemeral floating emoji reaction (≤ 16 bytes) |
 | `buffering` | any → others | `sender`, `active` | Peer's stream cache ran dry / recovered (never queued offline) |
@@ -46,6 +49,7 @@
 | `share_meta` | sender → others | `id`, `name`, `size`, `totalChunks`, `sender` | Start of a file transfer |
 | `share_chunk` | sender → others | `id`, `index`, `data` (base64) | One file chunk |
 | `share_done` | sender → others | `id`, `sha1?` | End of transfer (+ optional checksum) |
+| `share_flow` | server → sending guest | `paused` (bool) | Hold / resume `share_chunk`s while slower peers catch up |
 | `relay_voice_start` | peer → peer | — | Begin voice |
 | `relay_voice_stop` | peer → peer | — | End voice |
 | `relay_voice_frame` | peer → peer | `data` (base64 PCM) | One audio frame |
@@ -80,6 +84,13 @@ Two details a port must get right:
 
 Clients diff successive rosters to announce joins and departures by name. A departure is
 only visible through that diff — there is no explicit leave message.
+
+### Repeated stream offers
+
+The host sends its link to everyone whenever the guest count grows, since `open_url` cannot
+target one guest. Those copies carry `repeat: true`; a guest ignores one whose `url` equals
+the last it was offered in this session. Without the flag (a new choice by the host, or an
+older host) it always prompts.
 
 ## Server authorization rules (`onTextMessage`)
 
@@ -157,6 +168,11 @@ authority parse as a port separator.
   superseded socket (after reconnect) are dropped.
 - Outbound messages are buffered (`queueOrSend`/`flushPending`) until the socket is
   connected **and** joined **and** has a code.
+- `rtc::WebSocket::send()` **throws** when the peer has just gone, even right after an
+  `isOpen()` check. Every send goes through `SafeSend` (`network/safe_send.h`); before
+  1.3.1 one guest dropping at the wrong moment could end the host's app.
+- A guest that never got in leaves the session with a message ("Could not reach the
+  host…"). Once it has joined, drops are retried with backoff instead.
 - `onTextMessage` parses with `nlohmann::json::parse(..., false)` and dispatches by
   `"type"`, base64-decoding voice/share payloads.
 
@@ -164,8 +180,9 @@ authority parse as a port separator.
 
 Raw **s16 / 48 kHz / mono PCM**, base64-encoded into `relay_voice_frame` — **not**
 Opus or any codec, and **not** SRTP. This is bandwidth-heavy (~768 kbps before
-base64's ~33% inflation). No jitter buffer beyond a 64-frame hard cap in both
-directions (overflow silently drops frames). See `relay_voice` in
+base64's ~33% inflation). Received audio waits in a `VoiceQueue`: when more
+than 250 ms is waiting, the oldest is skipped down to 80 ms, so a network hiccup does not
+leave the call permanently behind. See `relay_voice` in
 [03-subsystem-map.md](03-subsystem-map.md).
 
 ## File share
@@ -188,6 +205,11 @@ Downloads; declining deletes it. The sender needs no change, so this works with 
 **Pacing.** Chunks are 32 KB. The sender waits while its socket has more than 64 KB
 unsent, and the server keeps a separate queue per peer for `share_*`, so `state` and
 chat go ahead of file data. A transfer with no data for 90 s is dropped.
+
+**Flow control (1.3.1).** When a peer's queue passes 4 MB the server sends the sending guest
+`share_flow` `{"paused": true}`, and `false` once every queue is under 1 MB. Senders that
+ignore it still work, but a peer more than 256 MB behind misses chunks and its transfer fails.
+A sender that reconnects starts unpaused.
 
 ## Security model (as implemented)
 

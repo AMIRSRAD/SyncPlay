@@ -1832,6 +1832,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     double streamRetryAt = -1.0;      // scheduled reconnect time (ImGui time)
     int streamRetries = 0;            // consecutive failed attempts
     bool streamReconnecting = false;  // a reconnect is scheduled or in flight
+    double streamResumeTarget = -1.0; // reloaded, but the seek back has not landed yet
+    double streamResumeDeadline = 0.0;
     bool streamGaveUp = false;        // retry budget spent; play/retry re-arms it
     bool streamIsLive = false;        // no duration = live edge; never seek on reload
     double streamKnownDuration = 0.0; // best duration seen (mpv clears it at EOF)
@@ -1877,10 +1879,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
             return;
         }
         const std::filesystem::path fsPath(path);
-        if (!std::filesystem::exists(fsPath) || !std::filesystem::is_regular_file(fsPath))
+        // error_code: the throwing versions end the app on an unreadable drive.
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(fsPath, ec))
+            return;
+        const auto fileSize = std::filesystem::file_size(fsPath, ec);
+        if (ec)
             return;
         localFile.path = utf8;
-        localFile.size = static_cast<int64_t>(std::filesystem::file_size(fsPath));
+        localFile.size = static_cast<int64_t>(fileSize);
         localFile.hash = computePartialHashHexUtf8(localFile.path);
         localFile.valid = !localFile.hash.empty();
     };
@@ -2329,7 +2336,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         }
         double seek = t;
         mpv_set_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &seek);
-        session.notifyLocalAction();
     };
 
     auto seekBy = [&](double delta) {
@@ -2345,7 +2351,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         const double pos = mpv_get_double(mpv, "time-pos", 0.0);
         double seek = pos + delta;
         mpv_set_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &seek);
-        session.notifyLocalAction();
         showSeekPill(delta);
         pushOsd(seekToast);
     };
@@ -2401,7 +2406,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         // A reloading stream reads position 0 from mpv; broadcasting that would
         // yank every guest back to 0:00, so black out host state until it's back.
         session.setStateBroadcastSuppressed(!streamUrl.empty() &&
-                                            (streamOpening || streamReconnecting));
+                                            (streamOpening || streamReconnecting ||
+                                             streamResumeTarget > 0.0));
         session.tick();
 
         if (g_pendingToggleFullscreen && !fsTransition) {
@@ -2549,8 +2555,25 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                     }
                 }
             }
+            // "seeking": another seek is already under way; its landing counts.
+            if (ev->event_id == MPV_EVENT_PLAYBACK_RESTART && !streamReconnecting && !streamOpening &&
+                !mpv_get_flag(mpv, "seeking", false)) {
+                // A reloaded stream first lands at 0:00, before the seek back to
+                // where it was cut off. Guests must not be sent there.
+                if (streamResumeTarget > 0.0 &&
+                    mpv_get_double(mpv, "time-pos", 0.0) >= streamResumeTarget * 0.5)
+                    streamResumeTarget = -1.0;
+                // A seek (or load) has landed. Only now does mpv report the new
+                // position; telling guests at the moment of the seek sent them
+                // the old one, and while paused nothing ever corrected it.
+                if (streamResumeTarget <= 0.0) {
+                    session.setStateBroadcastSuppressed(false);
+                    session.notifyLocalAction();
+                }
+            }
             if (ev->event_id == MPV_EVENT_FILE_LOADED) {
                 streamOpening = false;
+                streamResumeTarget = -1.0;
                 resetScrubState();
                 updateLocalFileFromMpv();
                 applySubtitleStyle(false);
@@ -2579,6 +2602,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                         const std::string target = std::to_string(streamPendingSeek);
                         const char* seekCmd[] = {"seek", target.c_str(), "absolute", nullptr};
                         mpv_command(mpv, seekCmd);
+                        streamResumeTarget = streamPendingSeek;
+                        streamResumeDeadline = ImGui::GetTime() + 10.0;
                         app.events.push_back({"Resumed at " + format_time(streamPendingSeek), 2.5f});
                     }
                     streamPendingSeek = -1.0;
@@ -2619,6 +2644,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                     mpv_free(loadedPath);
                 }
             }
+        }
+
+        if (streamResumeTarget > 0.0 && ImGui::GetTime() > streamResumeDeadline) {
+            // The stream would not seek back; tell guests where we really are.
+            streamResumeTarget = -1.0;
+            session.setStateBroadcastSuppressed(false);
+            session.notifyLocalAction();
         }
 
         paused = mpv_get_flag(mpv, "pause", paused);
@@ -3861,7 +3893,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                 }
                 if (std::abs(scrubPos - static_cast<float>(lastScrubSyncValue)) > 0.02f &&
                     std::chrono::duration_cast<std::chrono::milliseconds>(now - lastScrubSyncSend).count() >= 30) {
-                    session.notifyLocalAction();
                     lastScrubSyncValue = scrubPos;
                     lastScrubSyncSend = now;
                     scrubSentDuringDrag = true;
@@ -3876,7 +3907,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
                     const std::string target = std::to_string(scrubPos);
                     const char* cmd[] = {"seek", target.c_str(), "absolute+exact", nullptr};
                     mpv_command_async(mpv, mpvAsyncId++, cmd);
-                    session.notifyLocalAction();
                     app.events.push_back({"Seeked", 1.5f});
                 }
             } else {
@@ -5066,6 +5096,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
 
         // Consent prompt for a stream URL shared by the session host. Nothing is
         // fetched until the user explicitly accepts.
+        // Nothing to ask once the session is over or the stream is already playing.
+        if (!session.sessionActive() || (pendingSessionUrl == streamUrl && !streamGaveUp))
+            pendingSessionUrl.clear();
         if (!pendingSessionUrl.empty()) {
             const float dlgW = std::min(tune(540.0f), static_cast<float>(ui_w) - tune(48.0f));
             ImGui::SetNextWindowPos(ImVec2(static_cast<float>(ui_w) * 0.5f,

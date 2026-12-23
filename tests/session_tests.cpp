@@ -21,6 +21,7 @@
 
 #include "core/port_mapping.h"
 #include "core/utf.h"
+#include "network/voice_queue.h"
 #include "sync/sync_session.h"
 #include "ui/app_state.h"
 
@@ -220,6 +221,26 @@ static void host_restart() {
     CHECK(pump({&h, &g}, 15s, [&] { return b.t > 2990; }));
 }
 
+static void host_new_code() {
+    FakePlayer b;
+    SyncSession g(&b);
+    {
+        FakePlayer a;
+        SyncSession h(&a);
+        host(h, 28230);
+        join(h, g, 28230, h.sessionCode());
+        CHECK(g.hostOnline());
+        h.disconnectSession();
+        pump({&h, &g}, 300ms);
+        CHECK(g.sessionActive() && g.statusText() == "Reconnecting");
+    }
+    FakePlayer a;
+    SyncSession h(&a);
+    host(h, 28230);
+    CHECK(pump({&h, &g}, 15s, [&] { return !g.sessionActive(); }));
+    CHECK(g.hintText().find("new session") != std::string::npos);
+}
+
 static void wrong_code() {
     FakePlayer a, b;
     SyncSession h(&a), g(&b);
@@ -270,6 +291,12 @@ static void share() {
     std::string saved;
     int failed = 0;
     int64_t got = 0;
+    {
+        FakePlayer c;
+        SyncSession alone(&c);
+        host(alone, 28228);
+        CHECK(!alone.sendSharedFile(name)); // nobody to receive it
+    }
     g.setShareProgressCallback([&](const std::string&, const std::string&, const std::string&, const std::string& path,
                                    int64_t, int64_t n, bool, bool done, bool fail) {
         got = n;
@@ -307,13 +334,10 @@ static void share() {
     CHECK(std::distance(fs::directory_iterator("test-downloads"), {}) == 2);
 }
 
-// A guest that stops reading must not make the host buffer the whole file.
-static void slow_guest() {
-    constexpr int kSize = 60 * 1024 * 1024;
-    { std::ofstream f("big.bin", std::ios::binary); f << std::string(kSize, 'x'); }
-    FakePlayer a, b;
-    SyncSession h(&a), g(&b);
-    host(h, 28220);
+// Joins over a plain socket and then never reads, like a phone that lost its
+// connection. (Blocking a library callback instead would stall every connection
+// in this process: they share a thread pool.)
+static SOCKET stalledGuest(int port, const std::string& code, const std::function<void()>& serve) {
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
     SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
@@ -321,18 +345,29 @@ static void slow_guest() {
     setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<char*>(&rcv), sizeof(rcv));
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(28220);
+    addr.sin_port = htons(static_cast<u_short>(port));
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
     CHECK(connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
     const std::string req = "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
     send(s, req.data(), static_cast<int>(req.size()), 0);
-    pump({&h}, 500ms);
-    const std::string msg = joinMsg("guest", h.sessionCode(), "Slow");
-    std::string frame = {static_cast<char>(0x81), static_cast<char>(0x80 | msg.size()), 0, 0, 0, 0};
+    serve();
+    const std::string msg = joinMsg("guest", code, "Slow");
     CHECK(msg.size() < 126);
+    std::string frame = {static_cast<char>(0x81), static_cast<char>(0x80 | msg.size()), 0, 0, 0, 0};
     frame += msg;
     send(s, frame.data(), static_cast<int>(frame.size()), 0);
+    return s;
+}
+
+// A guest that stops reading must not make the host buffer the whole file.
+static void slow_guest() {
+    constexpr int kSize = 60 * 1024 * 1024;
+    { std::ofstream f("big.bin", std::ios::binary); f << std::string(kSize, 'x'); }
+    FakePlayer a, b;
+    SyncSession h(&a), g(&b);
+    host(h, 28220);
+    SOCKET s = stalledGuest(28220, h.sessionCode(), [&] { pump({&h}, 500ms); });
     CHECK(pump({&h}, 3s, [&] { return h.guestCount() == 1; }));
     int64_t sent = 0;
     h.setShareProgressCallback([&](const std::string&, const std::string&, const std::string&, const std::string&,
@@ -525,6 +560,169 @@ static void port_mapping() {
     CHECK(settle(8000).state == State::Failed); // no router at all
 }
 
+// Several guests vanish between two frames. Sending to a socket that has just
+// closed throws inside the WebSocket library; this used to end the host app.
+static void dead_guests() {
+    FakePlayer a;
+    SyncSession h(&a);
+    host(h, 28224);
+    a.playing = true;
+    std::vector<std::shared_ptr<rtc::WebSocket>> guests;
+    for (int i = 0; i < 6; ++i) {
+        guests.push_back(rawPeer({&h}, 28224));
+        guests.back()->send(joinMsg("guest", h.sessionCode(), "G" + std::to_string(i)));
+    }
+    CHECK(pump({&h}, 3s, [&] { return h.guestCount() == 6; }));
+    for (int i = 1; i < 6; ++i)
+        guests[i]->forceClose();
+    std::this_thread::sleep_for(400ms); // the host has not looked yet
+    h.notifyLocalAction();
+    CHECK(pump({&h}, 3s, [&] { return h.guestCount() == 1; }));
+    CHECK(h.signalingState() == "Connected");
+}
+
+static void bad_url() {
+    FakePlayer a;
+    SyncSession g(&a);
+    for (const char* u : {"ws://127.0.0.1:abc", "ws://127.0.0.1:99999999", "ws://exa mple", "ws://:1", "ws://[::1", "ftp://x", "http://"}) {
+        std::printf("      %s\n", u);
+        g.joinSession(u, "ABCDEF");
+        pump({&g}, 60ms);
+    }
+    CHECK(true);
+    // Nobody there: say so and stop, rather than sitting in a dead session.
+    std::string toast;
+    g.setActionCallback([&](const std::string& m) { toast = m; });
+    g.joinSession("ws://127.0.0.1:28999", "ABCDEF");
+    CHECK(pump({&g}, 20s, [&] { return !g.sessionActive(); }));
+    CHECK(g.hintText().find("Could not reach the host") == 0 && !toast.empty());
+    toast.clear();
+    g.joinSession("ws://:1", "ABCDEF");
+    CHECK(!g.sessionActive() && toast.find("not valid") != std::string::npos);
+    // Leaving on purpose is not an error.
+    FakePlayer b;
+    SyncSession h(&b);
+    host(h, 28229);
+    join(h, g, 28229, h.sessionCode());
+    toast.clear();
+    g.disconnectSession();
+    pump({&h, &g}, 200ms);
+    CHECK(toast.empty() && g.hintText().empty());
+}
+
+// The join box only types capitals, so codes and passwords ignore case.
+static void password_case() {
+    FakePlayer a, b;
+    SyncSession h(&a), g(&b);
+    host(h, 28225, "Movie Night");
+    join(h, g, 28225, "MOVIE NIGHT");
+    CHECK(g.hostOnline() && h.guestCount() == 1);
+    g.disconnectSession();
+    std::string lower = h.sessionCode();
+    for (char& c : lower) c = static_cast<char>(std::tolower(c));
+    join(h, g, 28225, lower);
+    CHECK(g.hostOnline());
+}
+
+// One offer per guest: a newcomer must not re-prompt everyone already watching.
+static void url_offers() {
+    FakePlayer a, b, c;
+    SyncSession h(&a), g1(&b), g2(&c);
+    host(h, 28226);
+    join(h, g1, 28226, h.sessionCode());
+    int o1 = 0, o2 = 0;
+    g1.setOpenUrlCallback([&](const std::string&) { ++o1; });
+    g2.setOpenUrlCallback([&](const std::string&) { ++o2; });
+    h.setLocalFileInfo(1, 0, "url:https://x/v.mp4");
+    h.shareOpenUrl("https://x/v.mp4");
+    CHECK(pump({&h, &g1}, 3s, [&] { return o1 == 1; }));
+    g2.setNickname("G2");
+    g2.joinSession(url(28226), h.sessionCode());
+    CHECK(pump({&h, &g1, &g2}, 3s, [&] { return o2 == 1; }));
+    pump({&h, &g1, &g2}, 300ms);
+    CHECK(o1 == 1);
+    h.shareOpenUrl("https://x/v.mp4"); // the host opening it again does ask again
+    CHECK(pump({&h, &g1, &g2}, 3s, [&] { return o1 == 2 && o2 == 2; }));
+    // Host again while the stream still plays: new guests still get the link.
+    h.disconnectSession();
+    g1.disconnectSession();
+    g2.disconnectSession();
+    h.startHostSession(); // not host(): that would load a local file instead
+    CHECK(pump({&h}, 3s, [&] { return h.signalingState() == "Connected"; }));
+    join(h, g1, 28226, h.sessionCode());
+    CHECK(pump({&h, &g1}, 3s, [&] { return o1 == 3; }));
+    pump({&h, &g1}, 200ms);
+    CHECK(o1 == 3);
+}
+
+static void voice_delay() {
+    VoiceQueue q;
+    q.setLimits(800, 2400); // 80 / 250 ms at 10 bytes per ms
+    uint8_t out[4000];
+    for (int i = 0; i < 24; ++i)
+        q.push(std::vector<uint8_t>(100, static_cast<uint8_t>(i)));
+    CHECK(q.bytes() == 2400);
+    CHECK(q.pop(out, 150) == 150 && out[0] == 0 && out[149] == 1);
+    // A burst after a stall: old audio goes, the newest stays.
+    for (int i = 24; i < 60; ++i)
+        q.push(std::vector<uint8_t>(100, static_cast<uint8_t>(i)));
+    CHECK(q.bytes() <= 2400 && q.bytes() >= 800);
+    const size_t n = q.pop(out, sizeof(out));
+    CHECK(out[n - 1] == 59 && q.bytes() == 0 && q.pop(out, 10) == 0);
+    q.push(std::vector<uint8_t>(101, 7)); // odd sizes never split a sample
+    CHECK(q.bytes() == 100);
+    q.push(std::vector<uint8_t>(1, 7));
+    CHECK(q.bytes() == 100);
+    q.push(std::vector<uint8_t>(9999, 7));
+    CHECK(q.bytes() % 2 == 0 && q.bytes() <= 2400);
+}
+
+// A fast guest shares a big file while another guest is stuck: the host must ask
+// the sender to wait instead of holding the file in memory.
+static void share_flow() {
+    SignalingServer server;
+    CHECK(server.start(28227));
+    const std::string code = server.createSession();
+    SignalingClient sender;
+    int guests = 0, sent = 0;
+    size_t worst = 0;
+    bool wasPaused = false, sharing = false;
+    sender.setPeerUpdateCallback([&](bool, int n, const std::vector<std::string>&, const std::string&) { guests = n; });
+    sender.connectToServer(url(28227));
+    sender.joinSession(code, "guest", "relay");
+    const std::vector<uint8_t> chunk(32 * 1024, 'x');
+    constexpr int kChunks = 1900; // ~80 MB on the wire
+    const auto step = [&](std::chrono::milliseconds max, const std::function<bool()>& until) {
+        const auto end = std::chrono::steady_clock::now() + max;
+        while (std::chrono::steady_clock::now() < end && !until()) {
+            server.pumpEvents();
+            sender.pumpEvents();
+            for (int i = 0; i < 16 && sharing && sent < kChunks && !sender.sharePaused() &&
+                            sender.bufferedAmount() < 64 * 1024; ++i)
+                sender.sendShareChunk("id", sent++, chunk);
+            wasPaused |= sender.sharePaused();
+            worst = std::max(worst, server.shareBacklogBytes());
+            std::this_thread::sleep_for(2ms);
+        }
+    };
+    const auto never = [] { return false; };
+    SOCKET slow = stalledGuest(28227, code, [&] { step(500ms, never); });
+    step(3s, [&] { return guests == 2; });
+    CHECK(guests == 2);
+    sharing = true;
+    step(4s, never);
+    std::printf("      sent %d of %d chunks, host held at most %.1f MB\n", sent, kChunks, worst / 1048576.0);
+    CHECK(wasPaused && sent < kChunks && worst < 16 * 1024 * 1024);
+    std::thread reader([&] { // the slow guest recovers: the transfer continues
+        std::vector<char> buf(1 << 20);
+        while (recv(slow, buf.data(), static_cast<int>(buf.size()), 0) > 0) {}
+    });
+    step(20s, [&] { return sent == kChunks && server.shareBacklogBytes() == 0; });
+    CHECK(sent == kChunks && worst < 16 * 1024 * 1024);
+    closesocket(slow);
+    reader.join();
+}
+
 static void config() {
     const fs::path base = fs::absolute("cfg");
     fs::remove_all(base);
@@ -556,9 +754,11 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     const std::pair<const char*, void (*)()> cases[] = {
         {"malformed", malformed}, {"spoof", spoof}, {"takeover", takeover},
-        {"host_blip", host_blip}, {"offline_queue", offline_queue}, {"host_restart", host_restart}, {"wrong_code", wrong_code},
+        {"host_blip", host_blip}, {"offline_queue", offline_queue}, {"host_restart", host_restart}, {"wrong_code", wrong_code}, {"host_new_code", host_new_code},
         {"leave_host", leave_host}, {"share", share}, {"slow_guest", slow_guest}, {"config", config},
-        {"guess_limit", guess_limit}, {"busy_port", busy_port}, {"port_mapping", port_mapping}};
+        {"guess_limit", guess_limit}, {"busy_port", busy_port}, {"port_mapping", port_mapping},
+        {"dead_guests", dead_guests}, {"bad_url", bad_url}, {"password_case", password_case}, {"url_offers", url_offers},
+        {"voice_delay", voice_delay}, {"share_flow", share_flow}};
     bool ran = false;
     for (const auto& [name, fn] : cases) {
         if (argc > 1 && std::string(argv[1]) == name) {

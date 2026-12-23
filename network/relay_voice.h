@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "voice_queue.h"
+
 struct ma_device;
 
 struct VoiceCaptureDevice {
@@ -46,11 +48,6 @@ public:
     void setConnectionStateCallback(SimpleCallback cb);
 
 private:
-    struct AudioChunk {
-        std::vector<uint8_t> data;
-        size_t offset = 0;
-    };
-
     void setConnectionState(const std::string& state, bool forceEmit = false);
     static void audioCallback(ma_device* device, void* output, const void* input, unsigned int frameCount);
 
@@ -66,7 +63,7 @@ private:
     std::string m_connectionState;
 
     std::mutex m_incomingMutex;
-    std::deque<AudioChunk> m_incoming;
+    VoiceQueue m_incoming;
     std::mutex m_outgoingMutex;
     std::deque<std::vector<uint8_t>> m_outgoing;
 

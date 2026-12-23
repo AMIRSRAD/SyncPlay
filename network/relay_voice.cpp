@@ -80,6 +80,9 @@ bool RelayVoice::start() {
     {
         std::lock_guard<std::mutex> lock(m_incomingMutex);
         m_incoming.clear();
+        // Never run more than a quarter second behind; resume close to live.
+        const size_t bytesPerMs = static_cast<size_t>(m_sampleRate) * m_channels * 2 / 1000;
+        m_incoming.setLimits(bytesPerMs * 80, bytesPerMs * 250);
     }
     {
         std::lock_guard<std::mutex> lock(m_outgoingMutex);
@@ -141,11 +144,7 @@ void RelayVoice::pushIncomingFrame(const std::vector<uint8_t>& data) {
         return;
 
     std::lock_guard<std::mutex> lock(m_incomingMutex);
-    if (m_incoming.size() > 64)
-        return;
-    AudioChunk chunk;
-    chunk.data = data;
-    m_incoming.push_back(std::move(chunk));
+    m_incoming.push(data);
 }
 
 void RelayVoice::setOutputGain(float gain) {
@@ -285,19 +284,9 @@ void RelayVoice::audioCallback(ma_device* device, void* output, const void* inpu
     if (!output || bytes == 0)
         return;
 
-    auto* dst = static_cast<uint8_t*>(output);
-    size_t remaining = bytes;
-    std::lock_guard<std::mutex> lock(self->m_incomingMutex);
-    while (remaining > 0 && !self->m_incoming.empty()) {
-        auto& front = self->m_incoming.front();
-        const size_t avail = front.data.size() - front.offset;
-        const size_t toCopy = std::min(remaining, avail);
-        std::memcpy(dst, front.data.data() + front.offset, toCopy);
-        front.offset += toCopy;
-        dst += toCopy;
-        remaining -= toCopy;
-        if (front.offset >= front.data.size())
-            self->m_incoming.pop_front();
+    {
+        std::lock_guard<std::mutex> lock(self->m_incomingMutex);
+        self->m_incoming.pop(static_cast<uint8_t*>(output), bytes);
     }
 
     const float gain = self->m_outputGain.load(std::memory_order_relaxed);

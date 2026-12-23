@@ -1,8 +1,11 @@
 #pragma once
 
 #include <deque>
+#include <exception>
 #include <functional>
 #include <mutex>
+
+#include "logging.h"
 
 class TaskQueue {
 public:
@@ -18,8 +21,13 @@ public:
             work.swap(m_queue);
         }
         for (auto& fn : work) {
-            if (fn)
-                fn();
+            // One failing task must not take the rest, or the app, with it.
+            try {
+                if (fn)
+                    fn();
+            } catch (const std::exception& e) {
+                LogWarn("tasks") << "Task failed: " << e.what() << std::endl;
+            }
         }
     }
 

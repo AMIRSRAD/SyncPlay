@@ -90,7 +90,8 @@ mpv locally (+ `notifyLocalAction`) or sends a guest **intent**.
     targets always connect directly so self-hosting still works.
 - **`relay_voice.{h,cpp}`** (~320 lines) — `RelayVoice` duplex audio over miniaudio
   (`MINIAUDIO_IMPLEMENTATION` defined here; s16/48kHz/mono). A realtime
-  `audioCallback` enqueues captured PCM (cap 64 frames) and drains incoming frames
+  `audioCallback` enqueues captured PCM (cap 64 frames) and drains a `VoiceQueue`
+  (`voice_queue.h`, skips old audio when more than 250 ms waits) of incoming frames
   to the output with gain; `tick()` (10 ms cadence) hands captured frames to the
   frame callback (→ `sendRelayVoiceFrame`); `pushIncomingFrame` enqueues received
   PCM. Mic is **muted by default**. `captureDevices()` enumerates inputs.

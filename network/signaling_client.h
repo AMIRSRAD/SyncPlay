@@ -25,7 +25,8 @@ public:
     using RelayReactionCallback = std::function<void(const std::string& emoji)>;
     // A peer's stream cache ran dry (active=true) or recovered (active=false).
     using RelayBufferingCallback = std::function<void(const std::string& sender, bool active)>;
-    using RelayOpenUrlCallback = std::function<void(const std::string& url)>;
+    // repeat: sent again for a newcomer, not a new choice by the host.
+    using RelayOpenUrlCallback = std::function<void(const std::string& url, bool repeat)>;
     using RelayIntentCallback = std::function<void(const std::string& action, double value)>;
     // guestNames/hostName come from the server roster; entries are empty for
     // peers whose client predates nicknames in `join`.
@@ -70,7 +71,7 @@ public:
     // Display name announced in `join` and echoed back in the peer roster.
     // Setting it while joined re-announces so peers see the new name.
     void setDisplayName(const std::string& name);
-    void sendRelayOpenUrl(const std::string& url);
+    void sendRelayOpenUrl(const std::string& url, bool repeat = false);
     void sendRelayIntent(const std::string& action, double value);
     void sendShareMeta(const std::string& id, const std::string& name, int64_t size, int totalChunks, const std::string& sender);
     void sendShareChunk(const std::string& id, int index, const std::vector<uint8_t>& data);
@@ -102,6 +103,8 @@ public:
     void setJoinErrorCallback(JoinErrorCallback cb);
     // Proves to our own relay that we are its host; empty when joining others.
     void setHostKey(const std::string& key);
+    // The relay asked us to hold file chunks until slower peers catch up.
+    bool sharePaused() const;
     // Bytes handed to the socket but not yet sent.
     size_t bufferedAmount() const;
 
@@ -113,6 +116,7 @@ private:
     void onTextMessage(const std::string& message);
 
     void setConnectionState(const std::string& state);
+    void pushEvent(uint64_t generation, std::function<void()> fn);
     void sendJoinIfReady();
     void queueOrSend(const std::string& payload);
     void flushPending();
@@ -135,6 +139,7 @@ private:
     std::atomic<uint64_t> m_generation{0};
 
     double m_rttSeconds = 0.0;
+    bool m_sharePaused = false;
 
     // Auto-rejoin: after an unexpected disconnect mid-session, reconnect with
     // exponential backoff and re-issue the last join. Cleared by disconnect().

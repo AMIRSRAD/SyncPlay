@@ -193,6 +193,19 @@ destination after the row `memcpy` (mpv writes `bgr0`).
   including Windows user names outside the ANSI code page; incoming files need consent
   and transfers are paced.
 
+- ✅ **Fix pass (1.3.1)**, tests in the same file unless noted:
+  - *Host crash when a guest dropped mid-send* — the cause of two real crash dumps (uncaught
+    exception from `rtc::WebSocket::send`). See `SafeSend`.
+  - *Seeking while paused left guests behind* — mpv's `time-pos` still returns the old
+    position right after a seek. State is now sent on `MPV_EVENT_PLAYBACK_RESTART`; after a
+    stream reload it is held until the seek back has landed. (Checked against libmpv
+    directly; not in the test file.)
+  - Passwords with lowercase letters could not be typed in the join box.
+  - Everybody was asked again to open the stream whenever somebody joined.
+  - Hosting again while a stream played did not offer it to guests.
+  - An unreachable or invalid address left a dead session open, or ended the app.
+  - Voice delay built up after a hiccup; one guest's large file could fill the host's memory.
+
 ### Remaining (design decisions, not bugs)
 - **Default port 49152 sits in Windows' dynamic range.** Hyper-V/WSL can reserve blocks of
   it; hosting then falls back to another port automatically (see 05).
