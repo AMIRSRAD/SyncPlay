@@ -31,14 +31,15 @@ inline bool IsEnabled() {
 }
 
 inline std::filesystem::path LogFilePath() {
-    char* appdata = nullptr;
-    size_t len = 0;
 #ifdef _WIN32
-    _dupenv_s(&appdata, &len, "APPDATA");
+    // Wide: the narrow variable is lossy for user names outside the ANSI page.
+    wchar_t* appdata = nullptr;
+    size_t len = 0;
+    _wdupenv_s(&appdata, &len, L"APPDATA");
 #else
-    appdata = std::getenv("HOME");
+    const char* appdata = std::getenv("HOME");
 #endif
-    std::filesystem::path base = appdata ? appdata : std::filesystem::current_path();
+    std::filesystem::path base = appdata ? std::filesystem::path(appdata) : std::filesystem::current_path();
 #ifdef _WIN32
     if (appdata)
         free(appdata);

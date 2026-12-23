@@ -7,27 +7,33 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 
+#include "../core/json_utils.h"
+#include "../core/logging.h"
 #include "../core/sha1.h"
 #include "../core/utf.h"
 
 using nlohmann::json;
 
 std::filesystem::path config_path() {
-    char* appdata = nullptr;
+    // Wide: the narrow variable turns user names outside the ANSI code page into
+    // '?', which is not a valid path, and the app then failed to start.
+    wchar_t* appdata = nullptr;
     size_t len = 0;
-    _dupenv_s(&appdata, &len, "APPDATA");
-    std::filesystem::path base = appdata ? appdata : std::filesystem::current_path();
+    _wdupenv_s(&appdata, &len, L"APPDATA");
+    std::filesystem::path base =
+        appdata ? std::filesystem::path(appdata) : std::filesystem::current_path();
     if (appdata)
         free(appdata);
     std::filesystem::path dir = base / "SyncPlay";
-    std::filesystem::create_directories(dir);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
     return dir / "config.json";
 }
 
 static void get_str(const json& j, const char* key, char* dst, size_t dstSize) {
     if (!j.contains(key))
         return;
-    const std::string value = j.value(key, "");
+    const std::string value = JsonValue(j, key, std::string());
     std::snprintf(dst, dstSize, "%s", value.c_str());
 }
 
@@ -79,82 +85,86 @@ void load_config(AppState& app, float* volume, float* speed) {
     get_str(j, "openWithExePath", app.openWithExePath, sizeof(app.openWithExePath));
     get_color3(j, "accentColor", app.accentColor);
 
-    app.signalingPort = j.value("signalingPort", app.signalingPort);
-    app.autoPromote = j.value("autoPromote", app.autoPromote);
-    app.allowGuestControl = j.value("allowGuestControl", app.allowGuestControl);
-    app.sidePanels = j.value("sidePanels", app.sidePanels);
-    app.glassPanels = j.value("glassPanels", app.glassPanels);
-    app.dynamicAccent = j.value("dynamicAccent", app.dynamicAccent);
-    app.useSystemProxy = j.value("useSystemProxy", app.useSystemProxy);
+    // Older versions saved 0 (= a different port every session), which can never
+    // be forwarded on a router.
+    app.signalingPort = JsonValue(j, "signalingPort", app.signalingPort);
+    if (app.signalingPort <= 0 || app.signalingPort > 65535)
+        app.signalingPort = AppState{}.signalingPort;
+    app.autoPromote = JsonValue(j, "autoPromote", app.autoPromote);
+    app.allowGuestControl = JsonValue(j, "allowGuestControl", app.allowGuestControl);
+    app.sidePanels = JsonValue(j, "sidePanels", app.sidePanels);
+    app.glassPanels = JsonValue(j, "glassPanels", app.glassPanels);
+    app.dynamicAccent = JsonValue(j, "dynamicAccent", app.dynamicAccent);
+    app.useSystemProxy = JsonValue(j, "useSystemProxy", app.useSystemProxy);
     if (j.contains("recentMedia") && j["recentMedia"].is_array()) {
         app.recentMedia.clear();
         for (const auto& e : j["recentMedia"]) {
             if (!e.is_object())
                 continue;
             RecentMedia r;
-            r.path = e.value("path", std::string());
-            r.position = e.value("position", 0.0);
-            r.duration = e.value("duration", 0.0);
-            r.lastWatched = e.value("lastWatched", static_cast<int64_t>(0));
-            r.title = e.value("title", std::string());
+            r.path = JsonValue(e, "path", std::string());
+            r.position = JsonValue(e, "position", 0.0);
+            r.duration = JsonValue(e, "duration", 0.0);
+            r.lastWatched = JsonValue(e, "lastWatched", static_cast<int64_t>(0));
+            r.title = JsonValue(e, "title", std::string());
             if (!r.path.empty())
                 app.recentMedia.push_back(std::move(r));
             if (app.recentMedia.size() >= 8)
                 break;
         }
     }
-    app.chatPos[0] = j.value("chatPosX", app.chatPos[0]);
-    app.chatPos[1] = j.value("chatPosY", app.chatPos[1]);
-    app.chatSize[0] = j.value("chatSizeW", app.chatSize[0]);
-    app.chatSize[1] = j.value("chatSizeH", app.chatSize[1]);
-    app.dockPanelW = j.value("dockPanelW", app.dockPanelW);
-    app.showSubs = j.value("showSubs", app.showSubs);
-    app.subsDocked = j.value("subsDocked", app.subsDocked);
-    app.subsPos[0] = j.value("subsPosX", app.subsPos[0]);
-    app.subsPos[1] = j.value("subsPosY", app.subsPos[1]);
-    app.subsSize[0] = j.value("subsSizeW", app.subsSize[0]);
-    app.subsSize[1] = j.value("subsSizeH", app.subsSize[1]);
-    app.subsDockedH = j.value("subsDockedH", app.subsDockedH);
-    app.subtitleTrack = j.value("subtitleTrack", app.subtitleTrack);
-    app.audioTrack = j.value("audioTrack", app.audioTrack);
-    app.subtitleOffset = j.value("subtitleOffset", app.subtitleOffset);
-    app.subtitleDelay = j.value("subtitleDelay", app.subtitleDelay);
-    app.subtitlesEnabled = j.value("subtitlesEnabled", app.subtitlesEnabled);
+    app.chatPos[0] = JsonValue(j, "chatPosX", app.chatPos[0]);
+    app.chatPos[1] = JsonValue(j, "chatPosY", app.chatPos[1]);
+    app.chatSize[0] = JsonValue(j, "chatSizeW", app.chatSize[0]);
+    app.chatSize[1] = JsonValue(j, "chatSizeH", app.chatSize[1]);
+    app.dockPanelW = JsonValue(j, "dockPanelW", app.dockPanelW);
+    app.showSubs = JsonValue(j, "showSubs", app.showSubs);
+    app.subsDocked = JsonValue(j, "subsDocked", app.subsDocked);
+    app.subsPos[0] = JsonValue(j, "subsPosX", app.subsPos[0]);
+    app.subsPos[1] = JsonValue(j, "subsPosY", app.subsPos[1]);
+    app.subsSize[0] = JsonValue(j, "subsSizeW", app.subsSize[0]);
+    app.subsSize[1] = JsonValue(j, "subsSizeH", app.subsSize[1]);
+    app.subsDockedH = JsonValue(j, "subsDockedH", app.subsDockedH);
+    app.subtitleTrack = JsonValue(j, "subtitleTrack", app.subtitleTrack);
+    app.audioTrack = JsonValue(j, "audioTrack", app.audioTrack);
+    app.subtitleOffset = JsonValue(j, "subtitleOffset", app.subtitleOffset);
+    app.subtitleDelay = JsonValue(j, "subtitleDelay", app.subtitleDelay);
+    app.subtitlesEnabled = JsonValue(j, "subtitlesEnabled", app.subtitlesEnabled);
     get_str(j, "subtitleFont", app.subtitleFont, sizeof(app.subtitleFont));
     get_str(j, "openSubsApiKey", app.openSubsApiKey, sizeof(app.openSubsApiKey));
     get_str(j, "openSubsLangs", app.openSubsLangs, sizeof(app.openSubsLangs));
-    app.subtitleFontSize = j.value("subtitleFontSize", app.subtitleFontSize);
+    app.subtitleFontSize = JsonValue(j, "subtitleFontSize", app.subtitleFontSize);
     get_color3(j, "subtitleColor", app.subtitleColor);
-    app.subtitleOpacity = j.value("subtitleOpacity", app.subtitleOpacity);
-    app.subtitleBorderSize = j.value("subtitleBorderSize", app.subtitleBorderSize);
-    app.subtitleShadowOffset = j.value("subtitleShadowOffset", app.subtitleShadowOffset);
-    app.subtitleSpacing = j.value("subtitleSpacing", app.subtitleSpacing);
-    app.subtitlePos = j.value("subtitlePos", app.subtitlePos);
-    app.subtitleMarginX = j.value("subtitleMarginX", app.subtitleMarginX);
-    app.subtitleMarginY = j.value("subtitleMarginY", app.subtitleMarginY);
-    app.subtitleAlignX = j.value("subtitleAlignX", app.subtitleAlignX);
-    app.subtitleAlignY = j.value("subtitleAlignY", app.subtitleAlignY);
-    app.subtitleBold = j.value("subtitleBold", app.subtitleBold);
-    app.subtitleItalic = j.value("subtitleItalic", app.subtitleItalic);
-    app.voiceVolume = j.value("voiceVolume", app.voiceVolume);
-    app.voiceInputThreshold = j.value("voiceInputThreshold", app.voiceInputThreshold);
-    app.voiceCaptureDeviceIndex = j.value("voiceCaptureDeviceIndex", app.voiceCaptureDeviceIndex);
-    app.voiceEnabled = j.value("voiceEnabled", app.voiceEnabled);
-    app.openWithRegistered = j.value("openWithRegistered", app.openWithRegistered);
-    app.fileLoggingEnabled = j.value("fileLoggingEnabled", app.fileLoggingEnabled);
-    app.videoBrightness = j.value("videoBrightness", app.videoBrightness);
-    app.videoContrast = j.value("videoContrast", app.videoContrast);
-    app.videoSaturation = j.value("videoSaturation", app.videoSaturation);
-    app.videoGamma = j.value("videoGamma", app.videoGamma);
-    app.videoHue = j.value("videoHue", app.videoHue);
-    app.videoToneMapping = j.value("videoToneMapping", app.videoToneMapping);
-    app.videoToneMappingParam = j.value("videoToneMappingParam", app.videoToneMappingParam);
-    app.videoTargetPeak = j.value("videoTargetPeak", app.videoTargetPeak);
+    app.subtitleOpacity = JsonValue(j, "subtitleOpacity", app.subtitleOpacity);
+    app.subtitleBorderSize = JsonValue(j, "subtitleBorderSize", app.subtitleBorderSize);
+    app.subtitleShadowOffset = JsonValue(j, "subtitleShadowOffset", app.subtitleShadowOffset);
+    app.subtitleSpacing = JsonValue(j, "subtitleSpacing", app.subtitleSpacing);
+    app.subtitlePos = JsonValue(j, "subtitlePos", app.subtitlePos);
+    app.subtitleMarginX = JsonValue(j, "subtitleMarginX", app.subtitleMarginX);
+    app.subtitleMarginY = JsonValue(j, "subtitleMarginY", app.subtitleMarginY);
+    app.subtitleAlignX = JsonValue(j, "subtitleAlignX", app.subtitleAlignX);
+    app.subtitleAlignY = JsonValue(j, "subtitleAlignY", app.subtitleAlignY);
+    app.subtitleBold = JsonValue(j, "subtitleBold", app.subtitleBold);
+    app.subtitleItalic = JsonValue(j, "subtitleItalic", app.subtitleItalic);
+    app.voiceVolume = JsonValue(j, "voiceVolume", app.voiceVolume);
+    app.voiceInputThreshold = JsonValue(j, "voiceInputThreshold", app.voiceInputThreshold);
+    app.voiceCaptureDeviceIndex = JsonValue(j, "voiceCaptureDeviceIndex", app.voiceCaptureDeviceIndex);
+    app.voiceEnabled = JsonValue(j, "voiceEnabled", app.voiceEnabled);
+    app.openWithRegistered = JsonValue(j, "openWithRegistered", app.openWithRegistered);
+    app.fileLoggingEnabled = JsonValue(j, "fileLoggingEnabled", app.fileLoggingEnabled);
+    app.videoBrightness = JsonValue(j, "videoBrightness", app.videoBrightness);
+    app.videoContrast = JsonValue(j, "videoContrast", app.videoContrast);
+    app.videoSaturation = JsonValue(j, "videoSaturation", app.videoSaturation);
+    app.videoGamma = JsonValue(j, "videoGamma", app.videoGamma);
+    app.videoHue = JsonValue(j, "videoHue", app.videoHue);
+    app.videoToneMapping = JsonValue(j, "videoToneMapping", app.videoToneMapping);
+    app.videoToneMappingParam = JsonValue(j, "videoToneMappingParam", app.videoToneMappingParam);
+    app.videoTargetPeak = JsonValue(j, "videoTargetPeak", app.videoTargetPeak);
     get_str_array(j, "videoShaders", app.videoShaders);
     if (volume)
-        *volume = j.value("volume", *volume);
+        *volume = JsonValue(j, "volume", *volume);
     if (speed)
-        *speed = j.value("speed", *speed);
+        *speed = JsonValue(j, "speed", *speed);
 }
 
 void save_config(const AppState& app, float volume, float speed) {
@@ -236,10 +246,24 @@ void save_config(const AppState& app, float volume, float speed) {
     j["speed"] = speed;
 
     const auto path = config_path();
-    std::ofstream out(path);
-    if (!out)
-        return;
-    out << j.dump(2);
+    // Write a sibling file and swap it in, so a crash, power cut or full disk
+    // part-way through can never leave an empty config behind.
+    const std::string text = DumpJson(j, 2);
+    std::filesystem::path temp = path;
+    temp += L".tmp";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        out << text;
+        out.close();
+        if (!out) {
+            LogWarn("config") << "Could not write settings; keeping the previous file" << std::endl;
+            return;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::rename(temp, path, ec);
+    if (ec)
+        LogWarn("config") << "Could not replace settings file: " << ec.message() << std::endl;
 }
 
 std::string computePartialHashHexUtf8(const std::string& path) {

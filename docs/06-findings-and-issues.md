@@ -185,7 +185,19 @@ destination after the row `memcpy` (mpv writes `bgr0`).
 - ✅ **Crash minidumps**, **startup update check**, **proprietary `LICENSE`**,
   single-sourced version + **release CI**.
 
+- ✅ **Hardening pass (1.3.0)**, each covered by `tests/session_tests.cpp`: malformed
+  messages no longer crash the host; guests cannot send `state` or join as host; a
+  restarted host is followed again (the guest resets its sequence high-water mark);
+  wrong codes are reported; joining elsewhere stops our own server; `config.json` is
+  replaced atomically; UTF-8 paths work everywhere (`PathFromUtf8` / `Utf8FromPath`),
+  including Windows user names outside the ANSI code page; incoming files need consent
+  and transfers are paced.
+
 ### Remaining (design decisions, not bugs)
+- **Default port 49152 sits in Windows' dynamic range.** Hyper-V/WSL can reserve blocks of
+  it; hosting then falls back to another port automatically (see 05).
+- **No transport encryption.** Adding it changes the protocol, so the Android app has to
+  ship support at the same time.
 - **#9/#10 voice** — Opus + a lock-free audio queue, if voice quality/CPU matters.
   (Considered and deliberately deferred — bandwidth is fine on LAN.)
 - **#3 plaintext `sessionPassword`** in `config.json` — omit or obfuscate (currently a

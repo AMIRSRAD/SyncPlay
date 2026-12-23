@@ -11,6 +11,7 @@
 
 #include "../core/logging.h"
 #include "../core/string_utils.h"
+#include "../core/utf.h"
 
 #ifdef _WIN32
 #include <shlobj.h>
@@ -29,7 +30,10 @@ std::string generateId() {
 }
 
 std::filesystem::path downloadsDir() {
-#ifdef _WIN32
+#ifdef SYNCPLAY_TESTING
+    std::filesystem::create_directories("test-downloads");
+    return std::filesystem::absolute("test-downloads");
+#elif defined(_WIN32)
     PWSTR path = nullptr;
     if (SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &path) == S_OK && path) {
         std::filesystem::path dir(path);
@@ -37,11 +41,37 @@ std::filesystem::path downloadsDir() {
         return dir;
     }
 #endif
-    if (const char* home = std::getenv("USERPROFILE"))
-        return std::filesystem::path(home);
     if (const char* home = std::getenv("HOME"))
         return std::filesystem::path(home);
     return std::filesystem::current_path();
+}
+
+// Where incoming files wait until the user accepts them.
+std::filesystem::path incomingShareDir() {
+    std::error_code ec;
+    std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
+    if (ec)
+        return {};
+    dir /= L"SyncPlay-incoming";
+    std::filesystem::create_directories(dir, ec);
+    return ec ? std::filesystem::path{} : dir;
+}
+
+// A crash can strand partial files; clear old ones (recent ones may belong to
+// another running instance).
+void removeOldPartialShares() {
+    std::error_code ec;
+    const std::filesystem::path dir = incomingShareDir();
+    if (dir.empty())
+        return;
+    const auto cutoff = std::filesystem::file_time_type::clock::now() - std::chrono::hours(48);
+    std::filesystem::directory_iterator it(dir, ec);
+    for (; !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        std::error_code fileEc;
+        const auto written = std::filesystem::last_write_time(it->path(), fileEc);
+        if (!fileEc && it->path().extension() == L".part" && written < cutoff)
+            std::filesystem::remove(it->path(), fileEc);
+    }
 }
 
 // Reduce a peer-supplied file name to a bare, safe filename so an incoming share
@@ -131,6 +161,10 @@ SyncSession::SyncSession(PlaybackController* player)
         onShareDoneReceived(id, sha1);
     });
 
+    m_signalingClient.setJoinErrorCallback([this](const std::string& reason) {
+        onJoinRejected(reason);
+    });
+
     m_relayVoice.setFrameCallback([this](const std::vector<uint8_t>& data) {
         if (!m_signalingClient.isConnected() || !m_signalingClient.isJoined())
             return;
@@ -140,8 +174,14 @@ SyncSession::SyncSession(PlaybackController* player)
     });
     m_relayVoice.setConnectionStateCallback([this]() { onVoiceStateChanged(); });
 
+    removeOldPartialShares();
     updateStatus();
     updateFileVerification();
+}
+
+SyncSession::~SyncSession() {
+    m_shareProgressCallback = nullptr; // the UI behind it may already be gone
+    clearIncomingShares();
 }
 
 void SyncSession::setNickname(const std::string& nickname) {
@@ -227,6 +267,11 @@ void SyncSession::startHostSession() {
                        << " interface "
                        << (m_selectedInterfaceAddress.empty() ? std::string("auto") : m_selectedInterfaceAddress)
                        << std::endl;
+    // Leave whatever we were in first: joining elsewhere used to leave our own
+    // server running, with its port still open.
+    if (m_sessionActive || m_signalingServer.isRunning())
+        disconnectSession();
+    m_joinError.clear();
     m_hostingSession = true;
     m_sessionActive = true;
     m_relayHostOnline = true;
@@ -243,8 +288,16 @@ void SyncSession::startHostSession() {
     m_peerNamesKnown = false;
 
     m_signalingServer.setPreferredInterface(m_selectedInterfaceAddress);
-    if (!m_signalingServer.isRunning() &&
-        !m_signalingServer.start(static_cast<uint16_t>(m_signalingPort))) {
+    // Windows reserves random blocks of ports for Hyper-V/WSL, sometimes including
+    // ours, and another program may hold it. Links carry the port, so any will do;
+    // 0 lets Windows pick one.
+    const int wantedPort =
+        m_signalingPort > 0 && m_signalingPort <= 65535 ? m_signalingPort : 49152;
+    for (const int port : {wantedPort, 28252, 28253, 28254, 0}) {
+        if (m_signalingServer.start(static_cast<uint16_t>(port)))
+            break;
+    }
+    if (!m_signalingServer.isRunning()) {
         LogWarn("session") << "Host session failed; signaling server did not start" << std::endl;
         m_hostingSession = false;
         m_sessionActive = false;
@@ -254,6 +307,9 @@ void SyncSession::startHostSession() {
         dispatchStatus();
         return;
     }
+    if (m_signalingServer.port() != wantedPort)
+        dispatchAction("Port " + std::to_string(wantedPort) + " is unavailable - using " +
+                       std::to_string(m_signalingServer.port()));
     m_sessionCode = m_signalingServer.createSession();
     if (!m_sessionPassword.empty())
         m_signalingServer.addAlias(m_sessionPassword, m_sessionCode);
@@ -261,6 +317,7 @@ void SyncSession::startHostSession() {
     LogInfo("session") << "Host session created url " << m_serverUrl
                        << " code " << m_sessionCode << std::endl;
 
+    m_signalingClient.setHostKey(m_signalingServer.hostKey(m_sessionCode));
     m_signalingClient.connectToServer(m_serverUrl);
     m_signalingClient.joinSession(m_sessionCode, "host", "relay");
     m_sync.setRole(SyncManager::Role::Host);
@@ -271,6 +328,13 @@ void SyncSession::startHostSession() {
 void SyncSession::joinSession(const std::string& url, const std::string& code) {
     LogInfo("session") << "Joining session url " << Trim(url)
                        << " code " << Trim(code) << std::endl;
+    // Copies: the arguments may alias state that disconnecting clears.
+    const std::string trimmedUrl = Trim(url);
+    const std::string trimmedCode = Trim(code);
+    if (m_sessionActive || m_signalingServer.isRunning())
+        disconnectSession();
+    m_joinError.clear();
+    m_signalingClient.setHostKey(std::string());
     m_hostingSession = false;
     m_sessionActive = true;
     m_relayHostOnline = false;
@@ -286,8 +350,6 @@ void SyncSession::joinSession(const std::string& url, const std::string& code) {
     m_peerNames.clear();
     m_peerNamesKnown = false;
 
-    const std::string trimmedUrl = Trim(url);
-    const std::string trimmedCode = Trim(code);
     m_serverUrl = trimmedUrl;
     m_sessionCode = trimmedCode;
     m_signalingClient.connectToServer(trimmedUrl);
@@ -299,7 +361,8 @@ void SyncSession::joinSession(const std::string& url, const std::string& code) {
 
 void SyncSession::disconnectSession() {
     m_signalingClient.disconnect();
-    if (m_hostingSession && m_signalingServer.isRunning())
+    m_joinError.clear();
+    if (m_signalingServer.isRunning())
         m_signalingServer.stop();
     m_relayVoice.stop();
     m_currentShareUrl.clear();
@@ -324,7 +387,7 @@ void SyncSession::disconnectSession() {
     m_fileVerificationMessage = "Waiting for peer file info";
     m_outgoingQueue.clear();
     m_outgoingShares.clear();
-    m_incomingShares.clear();
+    clearIncomingShares();
     m_shareSendActive = false;
     updateStatus();
 }
@@ -335,10 +398,13 @@ void SyncSession::tick() {
     m_relayVoice.tick();
 
     const auto now = std::chrono::steady_clock::now();
-    if (m_shareSendActive && now >= m_nextShareSend) {
-        onShareSendTick();
-        m_nextShareSend = now + m_shareSendInterval;
+    // Bounded per frame so a fast disk can't stall the UI; onShareSendTick
+    // stops early when the network is behind.
+    for (int i = 0; m_shareSendActive && i < 16; ++i) {
+        if (!onShareSendTick())
+            break;
     }
+    dropStalledShares();
 
     // Keep an RTT estimate warm on both sides while a session is up; it feeds
     // the latency compensation applied to incoming state.
@@ -419,10 +485,10 @@ bool SyncSession::sendSharedFile(const std::string& path, std::string* outShareI
     if (!m_signalingClient.isConnected() || !m_signalingClient.isJoined())
         return false;
 
-    std::filesystem::path filePath(trimmed);
-    if (!std::filesystem::exists(filePath) || !std::filesystem::is_regular_file(filePath))
-        return false;
+    const std::filesystem::path filePath = PathFromUtf8(trimmed);
     std::error_code ec;
+    if (!std::filesystem::is_regular_file(filePath, ec))
+        return false;
     const auto rawFileSize = std::filesystem::file_size(filePath, ec);
     if (ec || rawFileSize > static_cast<uintmax_t>(std::numeric_limits<int64_t>::max()))
         return false;
@@ -440,7 +506,7 @@ bool SyncSession::sendSharedFile(const std::string& path, std::string* outShareI
     if (!share.file->is_open())
         return false;
     share.id = generateId();
-    share.name = filePath.filename().string();
+    share.name = Utf8FromPath(filePath.filename());
     const std::string trimmedName = Trim(m_nickname);
     share.sender = trimmedName.empty() ? std::string("User") : trimmedName;
     share.size = fileSize;
@@ -452,10 +518,7 @@ bool SyncSession::sendSharedFile(const std::string& path, std::string* outShareI
     m_outgoingShares[share.id] = share;
     m_outgoingQueue.push_back(share.id);
     m_signalingClient.sendShareMeta(share.id, share.name, share.size, share.totalChunks, share.sender);
-    if (!m_shareSendActive) {
-        m_shareSendActive = true;
-        m_nextShareSend = std::chrono::steady_clock::now();
-    }
+    m_shareSendActive = true;
     return true;
 }
 
@@ -603,6 +666,10 @@ std::string SyncSession::syncConfidenceText() const {
 
 std::string SyncSession::signalingState() const {
     return m_signalingClient.connectionState();
+}
+
+uint16_t SyncSession::hostPort() const {
+    return m_hostingSession ? m_signalingServer.port() : 0;
 }
 
 std::string SyncSession::sessionCode() const {
@@ -753,6 +820,10 @@ void SyncSession::onRelayPeerUpdate(bool hostOnline, int guestCount,
                                     const std::string& hostName) {
     const bool prevHost = m_relayHostOnline;
     const int prevGuest = m_relayGuestCount;
+    // A host that (re)appears may be a fresh run counting from 1 again. Keeping
+    // the old high-water mark would silently ignore everything it sends.
+    if (!m_hostingSession && hostOnline && !prevHost)
+        m_lastRemoteSeq = 0;
     m_relayHostOnline = hostOnline;
     m_relayGuestCount = guestCount;
 
@@ -816,6 +887,8 @@ void SyncSession::onRelayPeerUpdate(bool hostOnline, int guestCount,
 void SyncSession::onConnectionStateChanged() {
     if (m_relayVoice.active() && !voiceAvailable())
         m_relayVoice.stop();
+    if (!m_hostingSession && !m_signalingClient.isConnected())
+        m_lastRemoteSeq = 0; // the host may have restarted while we were away
     // After an auto-reconnect the guests need fresh state to resync; pushing it
     // on every host-side connect is cheap and idempotent (sendStateNow guards).
     if (m_hostingSession && m_signalingClient.isConnected() && m_signalingClient.isJoined()) {
@@ -869,28 +942,32 @@ void SyncSession::onShareMetaReceived(const std::string& id, const std::string& 
         return;
     if (m_incomingShares.find(id) != m_incomingShares.end())
         return;
-    const std::filesystem::path finalPath = resolveSharePath(name);
-    if (finalPath.empty())
+    if (m_incomingShares.size() >= 8)
+        return; // plenty for real use; stops a peer filling the disk
+    const std::filesystem::path dir = incomingShareDir();
+    if (dir.empty())
         return;
-    const std::filesystem::path tempPath = finalPath.string() + ".part";
+    // Our own random name: neither the peer's file name nor its id is trusted.
+    const std::filesystem::path tempPath = dir / (generateId() + ".part");
     auto file = std::make_shared<std::ofstream>(tempPath, std::ios::binary);
     if (!file->is_open())
         return;
     IncomingShare share;
     share.file = file;
     share.tempPath = tempPath;
-    share.finalPath = finalPath;
-    share.name = name;
+    share.name = sanitizeShareFileName(name);
+    if (share.name.empty())
+        share.name = "shared-file";
     share.sender = Trim(sender).empty() ? std::string("Peer") : Trim(sender);
+    TruncateUtf8(share.sender, 64);
     share.size = size;
     share.totalChunks = totalChunks;
+    share.order = ++m_shareOrder;
+    share.lastActivity = std::chrono::steady_clock::now();
     m_incomingShares[id] = share;
-    if (m_shareProgressCallback) {
-        const auto utf8 = finalPath.u8string();
-        std::string path(utf8.begin(), utf8.end());
-        m_shareProgressCallback(id, share.name, share.sender, path, share.size, 0,
+    if (m_shareProgressCallback)
+        m_shareProgressCallback(id, share.name, share.sender, std::string(), share.size, 0,
                                 false, false, false);
-    }
 }
 
 void SyncSession::onShareChunkReceived(const std::string& id, int index, const std::vector<uint8_t>& data) {
@@ -902,6 +979,7 @@ void SyncSession::onShareChunkReceived(const std::string& id, int index, const s
     IncomingShare& share = it->second;
     if (!share.file || !share.file->is_open())
         return;
+    share.lastActivity = std::chrono::steady_clock::now();
     if (index != share.expectedChunk ||
         share.receivedChunks >= share.totalChunks ||
         share.received + static_cast<int64_t>(data.size()) > share.size) {
@@ -917,12 +995,9 @@ void SyncSession::onShareChunkReceived(const std::string& id, int index, const s
     share.received += static_cast<int64_t>(data.size());
     share.receivedChunks += 1;
     share.expectedChunk += 1;
-    if (m_shareProgressCallback) {
-        const auto utf8 = share.finalPath.u8string();
-        std::string path(utf8.begin(), utf8.end());
-        m_shareProgressCallback(id, share.name, share.sender, path, share.size, share.received,
-                                false, false, false);
-    }
+    if (m_shareProgressCallback)
+        m_shareProgressCallback(id, share.name, share.sender, std::string(), share.size,
+                                share.received, false, false, false);
 }
 
 void SyncSession::onShareDoneReceived(const std::string& id, const std::string& sha1) {
@@ -931,52 +1006,79 @@ void SyncSession::onShareDoneReceived(const std::string& id, const std::string& 
     auto it = m_incomingShares.find(id);
     if (it == m_incomingShares.end())
         return;
-    IncomingShare share = it->second;
+    IncomingShare& share = it->second;
+    if (share.complete)
+        return;
     const bool complete = share.received == share.size &&
                           share.receivedChunks == share.totalChunks;
     const std::string computedSha1 = Sha1Hex(share.sha1.finalize());
     const bool hashOk = sha1.empty() || computedSha1 == sha1;
-    if (!complete || !hashOk) {
+    if (share.file && share.file->is_open())
+        share.file->close();
+    if (!complete || !hashOk || !share.file || share.file->fail()) {
         failIncomingShare(id);
         return;
     }
-    m_incomingShares.erase(it);
-    if (share.file && share.file->is_open())
-        share.file->close();
-    bool renamed = false;
-    if (!share.tempPath.empty() && !share.finalPath.empty()) {
-        std::error_code ec;
-        std::filesystem::remove(share.finalPath, ec);
-        ec.clear();
-        std::filesystem::rename(share.tempPath, share.finalPath, ec);
-        renamed = !ec;
+    share.complete = true;
+    if (share.accepted)
+        finishIncomingShare(id);
+}
+
+std::vector<SyncSession::ShareOffer> SyncSession::pendingShareOffers() const {
+    std::vector<std::pair<uint64_t, ShareOffer>> waiting;
+    for (const auto& [id, share] : m_incomingShares) {
+        if (!share.accepted)
+            waiting.push_back({share.order, {id, share.name, share.sender, share.size}});
     }
-    if (!renamed) {
+    std::sort(waiting.begin(), waiting.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<ShareOffer> offers;
+    for (auto& entry : waiting)
+        offers.push_back(std::move(entry.second));
+    return offers;
+}
+
+void SyncSession::acceptShare(const std::string& id) {
+    const auto it = m_incomingShares.find(id);
+    if (it == m_incomingShares.end())
+        return;
+    it->second.accepted = true;
+    if (it->second.complete)
+        finishIncomingShare(id);
+}
+
+void SyncSession::declineShare(const std::string& id) {
+    failIncomingShare(id); // later chunks for an unknown id are ignored
+}
+
+void SyncSession::finishIncomingShare(const std::string& id) {
+    const auto it = m_incomingShares.find(id);
+    if (it == m_incomingShares.end())
+        return;
+    // Resolved now rather than at the start, so two transfers of the same name
+    // cannot pick the same destination.
+    const std::filesystem::path finalPath = resolveSharePath(it->second.name);
+    bool moved = false;
+    if (!finalPath.empty()) {
+#ifdef _WIN32
+        // COPY_ALLOWED: Downloads is often on a different drive from temp.
+        moved = MoveFileExW(it->second.tempPath.c_str(), finalPath.c_str(),
+                            MOVEFILE_COPY_ALLOWED) != 0;
+#else
         std::error_code ec;
-        std::filesystem::remove(share.tempPath, ec);
-        if (m_shareProgressCallback) {
-            const auto utf8 = share.finalPath.u8string();
-            std::string path(utf8.begin(), utf8.end());
-            m_shareProgressCallback(id, share.name, share.sender, path, share.size, share.received,
-                                    false, false, true);
-        }
+        std::filesystem::rename(it->second.tempPath, finalPath, ec);
+        moved = !ec;
+#endif
+    }
+    if (!moved) {
+        failIncomingShare(id);
         return;
     }
-    std::string filePath;
-    if (!share.finalPath.empty()) {
-        const auto utf8 = share.finalPath.u8string();
-        filePath.assign(utf8.begin(), utf8.end());
-    } else if (!share.tempPath.empty()) {
-        const auto utf8 = share.tempPath.u8string();
-        filePath.assign(utf8.begin(), utf8.end());
-    }
-    std::string note = "FILE|" + share.sender + "|" + share.name + "|" + filePath + "|" + std::to_string(share.size);
-    if (m_shareProgressCallback) {
-        m_shareProgressCallback(id, share.name, share.sender, filePath, share.size, share.size,
-                                false, true, false);
-    } else {
-        dispatchChat(std::string(), note, std::string()); // legacy FILE| fallback
-    }
+    const IncomingShare share = it->second;
+    m_incomingShares.erase(it);
+    if (m_shareProgressCallback)
+        m_shareProgressCallback(id, share.name, share.sender, Utf8FromPath(finalPath), share.size,
+                                share.size, false, true, false);
 }
 
 void SyncSession::failIncomingShare(const std::string& id) {
@@ -984,44 +1086,75 @@ void SyncSession::failIncomingShare(const std::string& id) {
     if (it == m_incomingShares.end())
         return;
 
-    IncomingShare share = it->second;
+    const std::string shareId = id; // `id` may live inside the entry we erase
+    const IncomingShare share = it->second;
     m_incomingShares.erase(it);
     if (share.file && share.file->is_open())
         share.file->close();
-    if (!share.tempPath.empty()) {
-        std::error_code ec;
-        std::filesystem::remove(share.tempPath, ec);
-    }
-    if (m_shareProgressCallback) {
-        std::string path;
-        if (!share.finalPath.empty()) {
-            const auto utf8 = share.finalPath.u8string();
-            path.assign(utf8.begin(), utf8.end());
-        }
-        m_shareProgressCallback(id, share.name, share.sender, path, share.size, share.received,
-                                false, false, true);
-    }
+    std::error_code ec;
+    std::filesystem::remove(share.tempPath, ec);
+    if (m_shareProgressCallback)
+        m_shareProgressCallback(shareId, share.name, share.sender, std::string(), share.size,
+                                share.received, false, false, true);
 }
 
-void SyncSession::onShareSendTick() {
+void SyncSession::dropStalledShares() {
+    // The sender vanished mid-transfer; nothing else would ever end it.
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<std::string> stalled;
+    for (const auto& [id, share] : m_incomingShares) {
+        if (!share.complete && now - share.lastActivity > std::chrono::seconds(90))
+            stalled.push_back(id);
+    }
+    for (const auto& id : stalled)
+        failIncomingShare(id);
+}
+
+void SyncSession::clearIncomingShares() {
+    std::vector<std::string> ids;
+    for (const auto& entry : m_incomingShares)
+        ids.push_back(entry.first);
+    for (const auto& id : ids)
+        failIncomingShare(id);
+}
+
+void SyncSession::onJoinRejected(const std::string& reason) {
+    LogWarn("session") << "Join refused: " << reason << std::endl;
+    disconnectSession();
+    if (reason == "unknown_code")
+        m_joinError = "No session with that code. Check the code with the host.";
+    else if (reason == "too_many_attempts")
+        m_joinError = "Too many wrong codes. Try again in 5 minutes.";
+    else
+        m_joinError = "The host refused the connection.";
+    updateStatus();
+    dispatchAction(m_joinError);
+}
+
+bool SyncSession::onShareSendTick() {
     if (m_outgoingQueue.empty()) {
         m_shareSendActive = false;
-        return;
+        return false;
     }
     if (!m_signalingClient.isConnected() || !m_signalingClient.isJoined())
-        return;
+        return false;
+    // Go no faster than the network: file data shares one connection with
+    // playback state, so an unbounded backlog would hold sync up for minutes.
+    if (m_signalingClient.bufferedAmount() > 64 * 1024 ||
+        m_signalingServer.shareBacklogBytes() > 1024 * 1024)
+        return false;
     const std::string id = m_outgoingQueue.front();
     m_outgoingQueue.pop_front();
     auto it = m_outgoingShares.find(id);
     if (it == m_outgoingShares.end())
-        return;
+        return true;
     OutgoingShare& share = it->second;
     if (!share.file || !share.file->is_open()) {
         if (m_shareProgressCallback)
             m_shareProgressCallback(share.id, share.name, share.sender, std::string(),
                                     share.size, share.sent, true, false, true);
         m_outgoingShares.erase(it);
-        return;
+        return true;
     }
     if (share.sent >= share.size || share.chunkIndex >= share.totalChunks) {
         const bool complete = share.sent == share.size &&
@@ -1039,7 +1172,7 @@ void SyncSession::onShareSendTick() {
                                     true, false, true);
         }
         m_outgoingShares.erase(it);
-        return;
+        return true;
     }
 
     std::vector<uint8_t> chunk;
@@ -1061,7 +1194,7 @@ void SyncSession::onShareSendTick() {
                                     share.size, share.sent, true, false, true);
         }
         m_outgoingShares.erase(it);
-        return;
+        return true;
     }
     const int64_t nextSent = share.sent + static_cast<int64_t>(readBytes);
     if (nextSent > share.size || share.chunkIndex >= share.totalChunks) {
@@ -1071,7 +1204,7 @@ void SyncSession::onShareSendTick() {
                                     share.size, std::min<int64_t>(nextSent, share.size),
                                     true, false, true);
         m_outgoingShares.erase(it);
-        return;
+        return true;
     }
     chunk.resize(static_cast<size_t>(readBytes));
     share.sha1.update(chunk.data(), chunk.size());
@@ -1089,16 +1222,17 @@ void SyncSession::onShareSendTick() {
             m_shareProgressCallback(share.id, share.name, share.sender, std::string(),
                                     share.size, share.size, true, true, false);
         m_outgoingShares.erase(it);
-        return;
+        return true;
     }
     m_outgoingQueue.push_back(id);
+    return true;
 }
 
 void SyncSession::updateStatus() {
     const std::string conn = m_signalingClient.connectionState();
     if (!m_sessionActive) {
-        m_statusText = "Idle";
-        m_hintText.clear();
+        m_statusText = m_joinError.empty() ? "Idle" : "Could not join";
+        m_hintText = m_joinError;
     } else if (conn == "Invalid URL") {
         m_statusText = "Idle";
         m_hintText = "Invalid server URL.";
@@ -1266,21 +1400,18 @@ std::filesystem::path SyncSession::resolveSharePath(const std::string& name) con
     std::string safeName = sanitizeShareFileName(name);
     if (safeName.empty())
         safeName = "shared-file";
-    std::filesystem::path candidate = baseDir / safeName;
-    if (!std::filesystem::exists(candidate))
+    const std::filesystem::path namePath = PathFromUtf8(safeName);
+    std::error_code ec;
+    std::filesystem::path candidate = baseDir / namePath;
+    if (!std::filesystem::exists(candidate, ec))
         return candidate;
 
-    std::filesystem::path namePath(safeName);
-    std::string baseName = namePath.stem().string();
-    if (baseName.empty())
-        baseName = safeName;
-    const std::string suffix = namePath.extension().string();
     for (int i = 1; i < 1000; ++i) {
-        std::string numbered = baseName + " (" + std::to_string(i) + ")";
-        if (!suffix.empty())
-            numbered += suffix;
+        std::filesystem::path numbered = namePath.stem();
+        numbered += L" (" + std::to_wstring(i) + L")";
+        numbered += namePath.extension();
         candidate = baseDir / numbered;
-        if (!std::filesystem::exists(candidate))
+        if (!std::filesystem::exists(candidate, ec))
             return candidate;
     }
     return baseDir / generateId();

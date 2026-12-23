@@ -10,6 +10,7 @@
 #include "core/utf.h"
 #include "core/crash_dump.h"
 #include "core/net_proxy.h"
+#include "core/port_mapping.h"
 #include "core/public_ip.h"
 #include "core/update_check.h"
 #include "core/logging.h"
@@ -184,8 +185,7 @@ std::string FileNameFromPath(const std::string& path) {
     if (path.empty())
         return {};
     try {
-        const std::filesystem::path fsPath(path);
-        const std::string name = fsPath.filename().string();
+        const std::string name = Utf8FromPath(PathFromUtf8(path).filename());
         return name.empty() ? path : name;
     } catch (...) {
         return path;
@@ -1168,7 +1168,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    static std::string imguiIniPath = (config_path().parent_path() / "imgui.ini").string();
+    static std::string imguiIniPath = Utf8FromPath(config_path().parent_path() / "imgui.ini");
     io.IniFilename = imguiIniPath.c_str();
     // Keep arrow keys dedicated to playback shortcuts instead of UI focus navigation.
     io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
@@ -1446,7 +1446,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     {
         const std::filesystem::path wlDir =
             SyncPlayLog::LogFilePath().parent_path() / "watch_later";
-        mpv_set_option_string(mpv, "watch-later-dir", wlDir.string().c_str());
+        mpv_set_option_string(mpv, "watch-later-dir", Utf8FromPath(wlDir).c_str());
         mpv_set_option_string(mpv, "watch-later-options", "start");
         mpv_set_option_string(mpv, "save-position-on-quit", "yes");
     }
@@ -2009,10 +2009,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     auto openFolder = [&](const std::string& dirPath) {
         if (dirPath.empty())
             return;
-        std::filesystem::path fsPath(dirPath);
-        if (!std::filesystem::exists(fsPath))
+        const std::filesystem::path fsPath = PathFromUtf8(dirPath);
+        std::error_code ec;
+        if (!std::filesystem::exists(fsPath, ec))
             return;
-        if (std::filesystem::is_regular_file(fsPath)) {
+        if (std::filesystem::is_regular_file(fsPath, ec)) {
             const std::wstring args = L"/select,\"" + fsPath.wstring() + L"\"";
             ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
             return;
@@ -2039,32 +2040,23 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
         return link;
     };
 
-    // Invite link pointing at the public (WAN) address, for guests off the LAN.
-    // The lookup is asynchronous and only ever started by an explicit user
-    // action, since it discloses this machine's IP to an outside service.
-    //
-    // Note this only fixes the *address*: inbound TCP on the signaling port
-    // still has to reach this machine, so the toast says what else is needed
-    // rather than implying the link will work by itself.
-    // Set when the user asked for an internet link before the lookup finished;
-    // the frame loop copies it as soon as the address arrives.
+    // Invite link for guests off the LAN. Copying it looks up the public address
+    // and asks the router to open the hosting port; both run in the background and
+    // only ever start from an explicit user action, since one discloses this PC's
+    // address to an outside service and the other exposes a port. The frame loop
+    // finishes the copy, and says plainly when friends will not be able to connect.
     static bool copyInternetLinkWhenReady = false;
 
     auto internetInviteLink = [&]() -> std::string {
         const std::string code = session.sessionCode();
-        const std::string publicIp = PublicIpAddress();
+        const PortMappingStatus mapping = GetPortMappingStatus();
+        // Prefer the router's own address: the echo service sees a VPN or proxy
+        // address when one is on, and guests cannot reach us through those.
+        const std::string publicIp =
+            !mapping.externalIp.empty() ? mapping.externalIp : PublicIpAddress();
         if (code.empty() || publicIp.empty())
             return {};
-        // Take the port from the advertised URL rather than the configured one:
-        // if the preferred port was busy the server bound a different one.
-        int port = app.signalingPort > 0 ? app.signalingPort : 49152;
-        const std::string local = session.serverUrl();
-        const size_t colon = local.rfind(':');
-        if (colon != std::string::npos) {
-            const int parsed = std::atoi(local.c_str() + colon + 1);
-            if (parsed > 0 && parsed < 65536)
-                port = parsed;
-        }
+        const int port = mapping.externalPort ? mapping.externalPort : session.hostPort();
         // An IPv6 literal must be bracketed inside a URL authority, or the
         // colons are parsed as a port separator. (Some echo services answer
         // with IPv6 even when IPv4 is available.)
@@ -2076,21 +2068,24 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     };
 
     auto copyInternetInviteLink = [&]() {
-        if (session.sessionCode().empty()) {
-            app.events.push_back({"Start a session first", 2.5f});
+        if (!session.isHost() || session.hostPort() == 0) {
+            app.events.push_back({"Host a session first", 2.5f});
             return;
         }
-        const std::string link = internetInviteLink();
-        if (link.empty()) {
-            StartPublicIpLookup();
-            copyInternetLinkWhenReady = true;
-            app.events.push_back({"Finding your internet address...", 3.0f});
-            return;
+        // The advertised address first: it is the adapter most likely to face the router.
+        std::vector<std::string> addresses;
+        const std::string url = session.serverUrl(); // ws://address:port
+        const size_t start = url.find("://");
+        if (start != std::string::npos)
+            addresses.push_back(url.substr(start + 3, url.rfind(':') - start - 3));
+        for (const auto& address : session.interfaceAddresses()) {
+            if (std::find(addresses.begin(), addresses.end(), address) == addresses.end())
+                addresses.push_back(address);
         }
-        ImGui::SetClipboardText(link.c_str());
-        app.events.push_back({"Internet link copied - the router must forward this "
-                              "port to this PC",
-                              6.0f});
+        RequestPortMapping(session.hostPort(), addresses);
+        StartPublicIpLookup();
+        copyInternetLinkWhenReady = true;
+        app.events.push_back({"Preparing your internet link...", 3.0f});
     };
 
     // Maintain the "Continue watching" list: move/insert `path` at the front
@@ -2672,18 +2667,29 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
             }
         }
 
-        // The user asked for an internet link while the address lookup was still
-        // running; finish the copy now that it has landed.
-        if (copyInternetLinkWhenReady && !PublicIpLookupInProgress()) {
+        // The router must not keep forwarding once we stop hosting on that port.
+        {
+            const PortMappingStatus mapping = GetPortMappingStatus();
+            if (mapping.state != PortMappingStatus::State::Idle &&
+                mapping.internalPort != session.hostPort())
+                ReleasePortMapping();
+        }
+        if (copyInternetLinkWhenReady && session.hostPort() == 0)
+            copyInternetLinkWhenReady = false;
+        if (copyInternetLinkWhenReady && !PublicIpLookupInProgress() &&
+            GetPortMappingStatus().state != PortMappingStatus::State::Working) {
             copyInternetLinkWhenReady = false;
             const std::string link = internetInviteLink();
+            const auto state = GetPortMappingStatus().state;
             if (link.empty()) {
                 app.events.push_back({"Could not find your internet address", 4.0f});
             } else {
                 ImGui::SetClipboardText(link.c_str());
-                app.events.push_back({"Internet link copied - the router must forward "
-                                      "this port to this PC",
-                                      6.0f});
+                app.events.push_back(
+                    {state == PortMappingStatus::State::Mapped
+                         ? "Internet link copied"
+                         : "Link copied, but friends may not reach you - see the Session panel",
+                     state == PortMappingStatus::State::Mapped ? 2.5f : 6.0f});
             }
         }
 
@@ -5101,6 +5107,59 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
             ImGui::PopStyleVar(2);
         }
 
+        // Files offered by a peer wait in a temp folder until accepted here; only
+        // then do they land in Downloads. One prompt at a time, oldest first.
+        const auto shareOffers = session.pendingShareOffers();
+        if (!shareOffers.empty() && pendingSessionUrl.empty() && pendingInviteCode.empty()) {
+            const auto& offer = shareOffers.front();
+            const float dlgW = std::min(tune(540.0f), static_cast<float>(ui_w) - tune(48.0f));
+            ImGui::SetNextWindowPos(ImVec2(static_cast<float>(ui_w) * 0.5f,
+                                           static_cast<float>(ui_h) * 0.40f),
+                                    ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            ImGui::SetNextWindowSize(ImVec2(dlgW, 0.0f), ImGuiCond_Always);
+            ImGui::SetNextWindowBgAlpha(0.96f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, tune(12.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(tune(18.0f), tune(14.0f)));
+            ImGui::Begin("##ShareOffer", nullptr,
+                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_AlwaysAutoResize);
+            if (font22)
+                ImGui::PushFont(font22);
+            ImGui::TextUnformatted("Save this file?");
+            if (font22)
+                ImGui::PopFont();
+            ImGui::Separator();
+            ImGui::Spacing();
+            if (fontChat)
+                ImGui::PushFont(fontChat); // names can be in any script
+            ImGui::TextWrapped("%s is sending you:", offer.sender.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_CheckMark]);
+            ImGui::TextWrapped("%s", offer.name.c_str());
+            ImGui::PopStyleColor();
+            if (fontChat)
+                ImGui::PopFont();
+            ImGui::TextDisabled("%s  -  saved to your Downloads folder",
+                                FormatBytes(offer.size).c_str());
+            ImGui::Spacing();
+            const float btnW = tune(110.0f);
+            ImGui::SetCursorPosX(ImGui::GetWindowWidth() - btnW * 2.0f - tune(18.0f) - tune(8.0f));
+            if (ImGui::Button("Save", ImVec2(btnW, 0.0f)))
+                session.acceptShare(offer.id);
+            ImGui::SameLine();
+            if (ImGui::Button("Decline", ImVec2(btnW, 0.0f))) {
+                session.declineShare(offer.id);
+                for (auto& line : app.chat) {
+                    if (line.transferId == offer.id)
+                        line.text = "File declined";
+                }
+            }
+            if (ImGui::IsWindowHovered(hoverFlags))
+                uiHovered = true;
+            ImGui::End();
+            ImGui::PopStyleVar(2);
+        }
+
         if (showShortcuts) {
             struct ShortcutRow { const char* keys; const char* action; };
             static const ShortcutRow kShortcuts[] = {
@@ -5407,6 +5466,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR 
     }
 
     save_config(app, volume, speed);
+    ReleasePortMapping(2000);
 
     mpv_render_context_set_update_callback(renderState.ctx, nullptr, nullptr);
     renderState.running.store(false, std::memory_order_relaxed);

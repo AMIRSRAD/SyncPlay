@@ -31,3 +31,11 @@ std::wstring WideFromUtf8(const std::string& value) {
                         out.data(), needed);
     return out;
 }
+
+std::filesystem::path PathFromUtf8(const std::string& value) {
+    return std::filesystem::path(WideFromUtf8(value));
+}
+
+std::string Utf8FromPath(const std::filesystem::path& path) {
+    return Utf8FromWide(path.wstring());
+}

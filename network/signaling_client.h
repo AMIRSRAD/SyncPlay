@@ -97,6 +97,14 @@ public:
     void setShareChunkCallback(ShareChunkCallback cb);
     void setShareDoneCallback(ShareDoneCallback cb);
 
+    // Relay refused our join ("unknown_code", "not_host").
+    using JoinErrorCallback = std::function<void(const std::string& reason)>;
+    void setJoinErrorCallback(JoinErrorCallback cb);
+    // Proves to our own relay that we are its host; empty when joining others.
+    void setHostKey(const std::string& key);
+    // Bytes handed to the socket but not yet sent.
+    size_t bufferedAmount() const;
+
     void pumpEvents();
 
 private:
@@ -119,6 +127,7 @@ private:
     std::string m_pendingJoinMode;
     std::string m_joinMode;
     std::string m_displayName;
+    std::string m_hostKey;
     std::string m_lastUrl;
     std::string m_proxyUrl;
     bool m_joined = false;
@@ -149,6 +158,7 @@ private:
     ShareMetaCallback m_shareMetaCb;
     ShareChunkCallback m_shareChunkCb;
     ShareDoneCallback m_shareDoneCb;
+    JoinErrorCallback m_joinErrorCb;
 
     TaskQueue m_events;
 };

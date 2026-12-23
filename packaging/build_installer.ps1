@@ -78,16 +78,26 @@ foreach ($d in $crtDlls) {
 # Public domain (Unlicense); ~17 MB.
 $toolsDir = Join-Path $PSScriptRoot "tools"
 $ytDlp = Join-Path $toolsDir "yt-dlp.exe"
-if (-not (Test-Path $ytDlp)) {
+# Sites change often enough that an old yt-dlp simply stops working, so a cached
+# copy older than two weeks is refreshed (and kept if the download fails).
+$stale = -not (Test-Path $ytDlp) -or
+         (Get-Item $ytDlp).LastWriteTime -lt (Get-Date).AddDays(-14)
+if ($stale) {
     New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
-    Write-Host "==> Downloading yt-dlp (one time, cached in packaging\tools)" -ForegroundColor Cyan
+    Write-Host "==> Downloading yt-dlp (cached in packaging\tools)" -ForegroundColor Cyan
     try {
         Invoke-WebRequest "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" `
-            -OutFile $ytDlp -UseBasicParsing
+            -OutFile "$ytDlp.new" -UseBasicParsing
+        Move-Item "$ytDlp.new" $ytDlp -Force
+        (Get-Item $ytDlp).LastWriteTime = Get-Date
     } catch {
         Write-Warning "yt-dlp download failed: $_"
-        Write-Warning "Installer will ship without it; YouTube-style links won't play."
-        Remove-Item $ytDlp -ErrorAction SilentlyContinue
+        Remove-Item "$ytDlp.new" -ErrorAction SilentlyContinue
+        if (Test-Path $ytDlp) {
+            Write-Warning "Using the older cached copy."
+        } else {
+            Write-Warning "Installer will ship without it; YouTube-style links won't play."
+        }
     }
 }
 if (Test-Path $ytDlp) {

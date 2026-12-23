@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "../core/base64.h"
+#include "../core/json_utils.h"
 #include "../core/logging.h"
 #include "../core/string_utils.h"
 
@@ -166,24 +167,25 @@ void SignalingClient::sendRelayVoiceStart() {
     nlohmann::json j;
     j["type"] = "relay_voice_start";
     j["code"] = m_sessionCode;
-    queueOrSend(j.dump());
+    queueOrSend(DumpJson(j));
 }
 
 void SignalingClient::sendRelayVoiceStop() {
     nlohmann::json j;
     j["type"] = "relay_voice_stop";
     j["code"] = m_sessionCode;
-    queueOrSend(j.dump());
+    queueOrSend(DumpJson(j));
 }
 
 void SignalingClient::sendRelayVoiceFrame(const std::vector<uint8_t>& data) {
-    if (data.empty())
+    // Live audio: queued frames would play back late after a reconnect.
+    if (data.empty() || !isConnected() || !m_joined || m_sessionCode.empty())
         return;
     nlohmann::json j;
     j["type"] = "relay_voice_frame";
     j["code"] = m_sessionCode;
     j["data"] = Base64Encode(data);
-    queueOrSend(j.dump());
+    queueOrSend(DumpJson(j));
 }
 
 std::string SignalingClient::connectionState() const {
@@ -265,7 +267,9 @@ void SignalingClient::setDisplayName(const std::string& name) {
         j["role"] = m_role;
         j["mode"] = m_joinMode;
         j["name"] = m_displayName;
-        m_socket->send(j.dump());
+        if (!m_hostKey.empty())
+            j["hostKey"] = m_hostKey;
+        m_socket->send(DumpJson(j));
     }
 }
 
@@ -279,6 +283,18 @@ void SignalingClient::setShareChunkCallback(ShareChunkCallback cb) {
 
 void SignalingClient::setShareDoneCallback(ShareDoneCallback cb) {
     m_shareDoneCb = std::move(cb);
+}
+
+void SignalingClient::setJoinErrorCallback(JoinErrorCallback cb) {
+    m_joinErrorCb = std::move(cb);
+}
+
+void SignalingClient::setHostKey(const std::string& key) {
+    m_hostKey = key;
+}
+
+size_t SignalingClient::bufferedAmount() const {
+    return m_socket ? m_socket->bufferedAmount() : 0;
 }
 
 void SignalingClient::pumpEvents() {
@@ -377,10 +393,8 @@ void SignalingClient::onTextMessage(const std::string& message) {
             std::string text = j.value("text", "");
             std::string sender = j.value("sender", "");
             std::string id = j.value("id", "");
-            if (sender.size() > 64)
-                sender.resize(64);
-            if (id.size() > 64)
-                id.resize(64);
+            TruncateUtf8(sender, 64);
+            TruncateUtf8(id, 64);
             if (!text.empty() && m_relayChatCb)
                 m_relayChatCb(sender, text, id);
         } else if (type == "reaction") {
@@ -389,8 +403,7 @@ void SignalingClient::onTextMessage(const std::string& message) {
                 m_relayReactionCb(emoji);
         } else if (type == "buffering") {
             std::string sender = j.value("sender", "");
-            if (sender.size() > 64)
-                sender.resize(64);
+            TruncateUtf8(sender, 64);
             if (!sender.empty() && m_relayBufferingCb)
                 m_relayBufferingCb(sender, j.value("active", false));
         } else if (type == "open_url") {
@@ -422,6 +435,9 @@ void SignalingClient::onTextMessage(const std::string& message) {
             std::string sha1 = j.value("sha1", "");
             if (m_shareDoneCb)
                 m_shareDoneCb(id, sha1);
+        } else if (type == "join_error") {
+            if (m_joinErrorCb)
+                m_joinErrorCb(j.value("reason", ""));
         } else if (type == "peer_update") {
             bool hostOnline = j.value("host", false);
             int guestCount = j.value("guests", 0);
@@ -429,14 +445,12 @@ void SignalingClient::onTextMessage(const std::string& message) {
             if (j.contains("names") && j["names"].is_array()) {
                 for (const auto& n : j["names"]) {
                     std::string name = n.is_string() ? n.get<std::string>() : std::string();
-                    if (name.size() > 64)
-                        name.resize(64);
+                    TruncateUtf8(name, 64);
                     guestNames.push_back(std::move(name));
                 }
             }
             std::string hostName = j.value("hostName", "");
-            if (hostName.size() > 64)
-                hostName.resize(64);
+            TruncateUtf8(hostName, 64);
             if (m_peerUpdateCb)
                 m_peerUpdateCb(hostOnline, guestCount, guestNames, hostName);
         } else {
@@ -468,7 +482,9 @@ void SignalingClient::sendJoinIfReady() {
     j["role"] = m_pendingJoinRole;
     j["mode"] = m_pendingJoinMode;
     j["name"] = m_displayName;
-    std::string payload = j.dump();
+    if (m_pendingJoinRole == "host" && !m_hostKey.empty())
+        j["hostKey"] = m_hostKey;
+    std::string payload = DumpJson(j);
     LogInfo("signaling") << "Sending join " << m_pendingJoinRole << " " << m_pendingJoinCode << std::endl;
     m_socket->send(payload);
 
@@ -495,7 +511,7 @@ void SignalingClient::sendRelayState(double time, bool playing, double speed, ui
     // Sender's one-way latency to the relay server; receivers add their own
     // half-RTT to estimate how stale `timestamp` is on arrival.
     j["lat"] = latencySeconds;
-    queueOrSend(j.dump());
+    queueOrSend(DumpJson(j));
 }
 
 void SignalingClient::sendPing() {
@@ -504,7 +520,7 @@ void SignalingClient::sendPing() {
     nlohmann::json j;
     j["type"] = "ping";
     j["t"] = SteadyNowMs();
-    m_socket->send(j.dump());
+    m_socket->send(DumpJson(j));
 }
 
 double SignalingClient::rttSeconds() const {
@@ -518,7 +534,7 @@ void SignalingClient::sendRelayFile(int64_t size, double duration, const std::st
     j["size"] = static_cast<long long>(size);
     j["duration"] = duration;
     j["hash"] = hash;
-    queueOrSend(j.dump());
+    queueOrSend(DumpJson(j));
 }
 
 void SignalingClient::sendRelayChat(const std::string& sender, const std::string& text,
@@ -533,7 +549,7 @@ void SignalingClient::sendRelayChat(const std::string& sender, const std::string
     // reply/reaction features.
     j["sender"] = sender;
     j["id"] = id;
-    queueOrSend(j.dump());
+    queueOrSend(DumpJson(j));
 }
 
 void SignalingClient::sendRelayBuffering(const std::string& sender, bool active) {
@@ -547,7 +563,7 @@ void SignalingClient::sendRelayBuffering(const std::string& sender, bool active)
     // Ephemeral status: never queue. A stale "buffering" replayed after a
     // reconnect would stick on every peer's screen forever.
     if (isConnected() && m_joined && !m_sessionCode.empty())
-        m_socket->send(j.dump());
+        m_socket->send(DumpJson(j));
 }
 
 void SignalingClient::sendRelayReaction(const std::string& emoji) {
@@ -558,7 +574,8 @@ void SignalingClient::sendRelayReaction(const std::string& emoji) {
     j["code"] = m_sessionCode;
     j["emoji"] = emoji;
     // Reactions are ephemeral; drop rather than queue when disconnected.
-    queueOrSend(j.dump());
+    if (isConnected() && m_joined && !m_sessionCode.empty())
+        m_socket->send(DumpJson(j));
 }
 
 void SignalingClient::sendRelayOpenUrl(const std::string& url) {
@@ -568,7 +585,7 @@ void SignalingClient::sendRelayOpenUrl(const std::string& url) {
     j["type"] = "open_url";
     j["code"] = m_sessionCode;
     j["url"] = url;
-    queueOrSend(j.dump());
+    queueOrSend(DumpJson(j));
 }
 
 void SignalingClient::sendRelayIntent(const std::string& action, double value) {
@@ -579,7 +596,7 @@ void SignalingClient::sendRelayIntent(const std::string& action, double value) {
     j["code"] = m_sessionCode;
     j["action"] = action;
     j["value"] = value;
-    queueOrSend(j.dump());
+    queueOrSend(DumpJson(j));
 }
 
 void SignalingClient::sendShareMeta(const std::string& id, const std::string& name, int64_t size, int totalChunks, const std::string& sender) {
@@ -591,7 +608,7 @@ void SignalingClient::sendShareMeta(const std::string& id, const std::string& na
     j["size"] = static_cast<long long>(size);
     j["totalChunks"] = totalChunks;
     j["sender"] = sender;
-    queueOrSend(j.dump());
+    queueOrSend(DumpJson(j));
 }
 
 void SignalingClient::sendShareChunk(const std::string& id, int index, const std::vector<uint8_t>& data) {
@@ -601,7 +618,7 @@ void SignalingClient::sendShareChunk(const std::string& id, int index, const std
     j["id"] = id;
     j["index"] = index;
     j["data"] = Base64Encode(data);
-    queueOrSend(j.dump());
+    queueOrSend(DumpJson(j));
 }
 
 void SignalingClient::sendShareDone(const std::string& id, const std::string& sha1) {
@@ -611,7 +628,7 @@ void SignalingClient::sendShareDone(const std::string& id, const std::string& sh
     j["id"] = id;
     if (!sha1.empty())
         j["sha1"] = sha1;
-    queueOrSend(j.dump());
+    queueOrSend(DumpJson(j));
 }
 
 void SignalingClient::queueOrSend(const std::string& payload) {

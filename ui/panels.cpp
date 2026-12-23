@@ -20,6 +20,7 @@
 #include "panel_utils.h"
 #include "chat_text.h"
 #include "../core/net_proxy.h"
+#include "../core/port_mapping.h"
 #include "../core/public_ip.h"
 #include "../core/update_check.h"
 #include "../media/opensubtitles.h"
@@ -421,7 +422,7 @@ void DrawSettingsPanel(PanelContext& ctx) {
                         ImGui::TableSetupColumn("Remove", ImGuiTableColumnFlags_WidthFixed);
                         for (size_t i = 0; i < app.videoShaders.size(); ++i) {
                             const std::string& path = app.videoShaders[i];
-                            std::string label = std::filesystem::path(path).filename().string();
+                            std::string label = Utf8FromPath(PathFromUtf8(path).filename());
                             if (label.empty())
                                 label = path;
                             ImGui::TableNextRow();
@@ -552,7 +553,7 @@ void DrawSettingsPanel(PanelContext& ctx) {
                         if (app.fileLoggingEnabled)
                             LogInfo("diagnostics") << "File logging enabled" << std::endl;
                     }
-                    ImGui::TextDisabled("Log file: %s", SyncPlayLog::LogFilePath().string().c_str());
+                    ImGui::TextDisabled("Log file: %s", Utf8FromPath(SyncPlayLog::LogFilePath()).c_str());
                     ImGui::TextWrapped("Keep this off unless debugging connection or media issues.");
                     ImGui::EndTabItem();
                 }
@@ -793,15 +794,16 @@ void DrawSessionPanel(PanelContext& ctx) {
                     }
                     ImGui::PopStyleColor(2);
 
-                    // Off-LAN invites need the public address, which the LAN URL
-                    // never carries. Kept as a separate action (and host-only)
-                    // because it triggers an outside lookup and needs the port
-                    // forwarded to work.
+                    // Off-LAN invites: a separate, host-only action because it asks an
+                    // outside service for our address and opens a port on the router.
                     if (session.isHost()) {
-                        const bool looking = PublicIpLookupInProgress();
+                        using MapState = PortMappingStatus::State;
+                        const PortMappingStatus mapping = GetPortMappingStatus();
+                        const bool looking =
+                            PublicIpLookupInProgress() || mapping.state == MapState::Working;
                         if (looking)
                             ImGui::BeginDisabled();
-                        if (ImGui::Button(looking ? "Finding internet address..."
+                        if (ImGui::Button(looking ? "Preparing internet link..."
                                                   : "Copy internet link",
                                           ImVec2(contentW, 0.0f)) &&
                             ctx.copyInternetInviteLink)
@@ -809,15 +811,30 @@ void DrawSessionPanel(PanelContext& ctx) {
                         if (looking)
                             ImGui::EndDisabled();
                         if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip(
-                                "For guests outside your network.\n"
-                                "Your router must forward this port to this PC,\n"
-                                "otherwise the link will not connect.");
-                        const std::string wan = PublicIpAddress();
-                        if (!wan.empty())
-                            ImGui::TextDisabled("Internet address: %s", wan.c_str());
-                        else if (PublicIpLookupFailed())
+                            ImGui::SetTooltip("For friends outside your network.\n"
+                                              "Asks your router to open the port while you host.");
+                        const std::string port = std::to_string(session.hostPort());
+                        const ImVec4 warnColor(0.97f, 0.78f, 0.42f, 1.0f);
+                        ImGui::PushTextWrapPos(0.0f);
+                        if (mapping.state == MapState::Mapped) {
+                            ImGui::TextDisabled("Your router opened port %d for this session.",
+                                                static_cast<int>(mapping.externalPort));
+                        } else if (mapping.state == MapState::Failed) {
+                            ImGui::TextColored(
+                                warnColor,
+                                "Your router didn't open the port. If a VPN is on, turn it off and "
+                                "copy the link again. Otherwise forward TCP port %s to this PC in "
+                                "your router's settings, or connect with Tailscale.",
+                                port.c_str());
+                        } else if (mapping.state == MapState::SharedAddress) {
+                            ImGui::TextColored(
+                                warnColor,
+                                "Your internet provider shares your address with others, so friends "
+                                "can't connect directly. Connect with Tailscale instead.");
+                        }
+                        if (!looking && mapping.externalIp.empty() && PublicIpLookupFailed())
                             ImGui::TextDisabled("Internet address unavailable");
+                        ImGui::PopTextWrapPos();
                     }
                 }
 
@@ -1114,8 +1131,7 @@ void DrawPlaylistPanel(PanelContext& ctx) {
                     // hover action buttons.
                     std::string label = item.title;
                     if (label.empty())
-                        label = std::filesystem::path(WideFromUtf8(item.filename))
-                                    .filename().string();
+                        label = Utf8FromPath(PathFromUtf8(item.filename).filename());
                     if (label.empty())
                         label = "Item " + std::string(idxText);
                     const float actionsW = rowHovered ? tune(84.0f) : tune(8.0f);
@@ -1201,8 +1217,7 @@ void DrawPlaylistPanel(PanelContext& ctx) {
                         ImGui::SetDragDropPayload("PLAYLIST_ROW", &item.index, sizeof(int));
                         std::string dragLabel = item.title;
                         if (dragLabel.empty())
-                            dragLabel = std::filesystem::path(WideFromUtf8(item.filename))
-                                            .filename().string();
+                            dragLabel = Utf8FromPath(PathFromUtf8(item.filename).filename());
                         ImGui::TextUnformatted(dragLabel.empty() ? "item" : dragLabel.c_str());
                         ImGui::EndDragDropSource();
                     }
@@ -1852,7 +1867,7 @@ void DrawChatPanel(PanelContext& ctx, const ImVec2& panelPos, const ImVec2& pane
                     line.fileName = FileNameFromPath(path);
                     line.retryPath = path;
                     try {
-                        line.fileSize = static_cast<int64_t>(std::filesystem::file_size(std::filesystem::path(path)));
+                        line.fileSize = static_cast<int64_t>(std::filesystem::file_size(PathFromUtf8(path)));
                     } catch (...) {
                         line.fileSize = 0;
                     }

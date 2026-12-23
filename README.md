@@ -45,7 +45,7 @@ host-relay server.
   there — and links become open/stream chips so a shared movie link starts a
   synced watch in one click.
 - **Floating emoji reactions** that pop up over the video for everyone.
-- File sharing (chunked, checksum-verified, saved to Downloads) + a Files view.
+- File sharing (chunked, checksum-verified, saved to Downloads once you accept) + a Files view.
 - Optional 1:1 voice call through the relay.
 - **`syncplay://` invite links** — one click opens SyncPlay and joins the session.
 
@@ -113,21 +113,32 @@ Do not use `localhost` or `127.0.0.1` from the guest machine.
 The host must be reachable by the guest.
 
 - Same LAN: allow inbound TCP to the host app/port.
-- Different networks: port forwarding, VPN, or another reachable route is required.
+- Different networks: use **Copy internet link** (below), a forwarded port, or a VPN.
 - Windows Firewall rules are path-specific; a moved/copied `SyncPlay.exe` may need a new rule.
 
 ### LAN link vs internet link
 
 The Session panel offers **Copy LAN link** — the default, and what you want when everyone
-is on the same network — and **Copy internet link**, which looks up your public address
-for guests elsewhere. The public address on its own is not enough: your router must
-forward the port below to this PC, or the internet link will not connect. The lookup runs
-only when you click that button, and asks an external service what your address is.
+is on the same network — and **Copy internet link** for friends elsewhere. The internet
+link asks an external service for your public address and asks your router (over UPnP) to
+open the hosting port. The router closes it again when the session ends. Neither happens
+unless you click that button.
+
+If the router can't or won't open the port, the Session panel says so. Turn off any
+commercial VPN first: it usually hides both your router and your real address. Failing that, forward
+the port yourself in the router's settings, or connect everyone with a
+mesh VPN such as Tailscale, which also works when your provider shares one address between
+customers (CGNAT).
+
+Session traffic is **not encrypted**: share internet links only with people you trust, and
+prefer a mesh VPN for anything private.
+
+If the default port is taken or reserved by Windows, SyncPlay picks another and tells you.
 
 Default port: `49152`
 
 ```powershell
-netsh advfirewall firewall add rule name="SyncPlay TCP" dir=in action=allow program="C:\Path\To\SyncPlay.exe" enable=yes profile=any protocol=TCP localport=49152
+netsh advfirewall firewall add rule name="SyncPlay" dir=in action=allow program="C:\Path\To\SyncPlay.exe" enable=yes profile=any
 ```
 
 If you're behind a proxy, enable **Settings → Connection → Use system proxy**.
@@ -136,7 +147,7 @@ If you're behind a proxy, enable **Settings → Connection → Use system proxy*
 
 Toolchain: Windows, MSVC (Visual Studio C++), CMake 3.21+, Ninja, vcpkg.
 
-vcpkg deps: `libdatachannel`, `miniaudio`, `nlohmann-json`. Not vcpkg-managed:
+vcpkg deps: `libdatachannel`, `miniaudio`, `miniupnpc`, `nlohmann-json`. Not vcpkg-managed:
 the libmpv SDK (external, at `MPV_ROOT`) and Dear ImGui (vendored in `third_party/imgui`).
 
 The project expects the mpv SDK here by default:
@@ -160,6 +171,11 @@ cmake --build cmake-build-release --target SyncPlay
 ```
 
 Output: `cmake-build-release/SyncPlay.exe`.
+
+### Tests
+
+Configure with `-DSYNCPLAY_BUILD_TESTS=ON`, build, then run `ctest -j 5` in the build
+folder. The tests use loopback only and never touch your settings or Downloads.
 
 ### Packaging & releases
 
@@ -192,7 +208,6 @@ subsystem map, sync algorithm, and the signaling protocol.
 - Session security is trusted-LAN-oriented: plain `ws://`, access gated only by the
   6-char code. Don't expose it on an untrusted network.
 - Voice is one-to-one and uncompressed (fine on LAN, heavy over the internet).
-- Clicking an invite link while SyncPlay is already open starts a second instance.
 
 ## Project Layout
 
@@ -206,6 +221,7 @@ platform/     Win32, D3D11, window chrome, input, taskbar
 render/        software render + blur/accent sampling
 src/          main application loop
 sync/         session and playback synchronization
+tests/        session and protocol tests
 third_party/  vendored dependencies
 ui/           app state, panels, and UI helpers
 ```

@@ -22,6 +22,7 @@
 class SyncSession {
 public:
     explicit SyncSession(PlaybackController* player);
+    ~SyncSession();
 
     void setNickname(const std::string& nickname);
     // HTTP proxy for the signaling connection ("" = direct).
@@ -74,6 +75,17 @@ public:
     // Nicknames of peers currently buffering (for the status pill).
     const std::vector<std::string>& bufferingPeers() const;
     bool sendSharedFile(const std::string& path, std::string* outShareId = nullptr);
+    // Incoming files are received into a temp folder and only reach Downloads
+    // once the user says yes.
+    struct ShareOffer {
+        std::string id;
+        std::string name;
+        std::string sender;
+        int64_t size = 0;
+    };
+    std::vector<ShareOffer> pendingShareOffers() const;
+    void acceptShare(const std::string& id);
+    void declineShare(const std::string& id);
     void startVoiceCall();
     void stopVoiceCall();
     bool voiceActive() const;
@@ -99,6 +111,8 @@ public:
     std::string syncConfidenceText() const;
     std::string signalingState() const;
     std::string sessionCode() const;
+    // Port our own server listens on; 0 when not hosting.
+    uint16_t hostPort() const;
     std::string serverUrl() const;
     std::string statusText() const;
     std::string hintText() const;
@@ -145,8 +159,13 @@ private:
     void onShareMetaReceived(const std::string& id, const std::string& name, int64_t size, int totalChunks, const std::string& sender);
     void onShareChunkReceived(const std::string& id, int index, const std::vector<uint8_t>& data);
     void onShareDoneReceived(const std::string& id, const std::string& sha1);
-    void onShareSendTick();
+    // Sends one chunk; false when there is nothing to send right now.
+    bool onShareSendTick();
     void failIncomingShare(const std::string& id);
+    void finishIncomingShare(const std::string& id);
+    void dropStalledShares();
+    void clearIncomingShares();
+    void onJoinRejected(const std::string& reason);
 
     void dispatchChat(const std::string& sender, const std::string& text,
                       const std::string& id);
@@ -171,7 +190,6 @@ private:
     struct IncomingShare {
         std::shared_ptr<std::ofstream> file;
         std::filesystem::path tempPath;
-        std::filesystem::path finalPath;
         std::string name;
         std::string sender;
         int64_t size = 0;
@@ -179,6 +197,10 @@ private:
         int totalChunks = 0;
         int receivedChunks = 0;
         int expectedChunk = 0;
+        uint64_t order = 0;    // arrival order, so prompts appear in sequence
+        bool accepted = false; // the user agreed to keep it
+        bool complete = false; // fully received and verified
+        std::chrono::steady_clock::time_point lastActivity{};
         Sha1 sha1;
     };
 
@@ -224,10 +246,10 @@ private:
     std::unordered_map<std::string, OutgoingShare> m_outgoingShares;
     std::deque<std::string> m_outgoingQueue;
     bool m_shareSendActive = false;
-    int m_shareChunkSize = 128 * 1024;
+    uint64_t m_shareOrder = 0;
+    // Small chunks: a state message can only ever wait behind a few of these.
+    int m_shareChunkSize = 32 * 1024;
     int64_t m_shareMaxBytes = 2LL * 1024 * 1024 * 1024;
-    std::chrono::steady_clock::time_point m_nextShareSend{};
-    std::chrono::milliseconds m_shareSendInterval{2};
 
     bool m_relayHostOnline = false;
     int m_relayGuestCount = 0;
@@ -255,6 +277,8 @@ private:
 
     std::string m_statusText;
     std::string m_hintText;
+    // Why the last join was refused; shown until the next attempt.
+    std::string m_joinError;
 
     // Network URL currently shared with the session (host side); re-sent to
     // guests that join later. Cleared when a local file takes over.

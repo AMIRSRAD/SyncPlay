@@ -116,14 +116,16 @@ std::string Trimmed(std::string s) {
 } // namespace
 
 void StartPublicIpLookup() {
-    {
-        std::lock_guard<std::mutex> lock(g_mutex);
-        if (!g_address.empty())
-            return; // cached
-    }
     bool expected = false;
     if (!g_running.compare_exchange_strong(expected, true))
         return; // already in flight
+    g_failed.store(false, std::memory_order_relaxed);
+    {
+        // Never reuse an old answer: it goes stale when a VPN is switched on or
+        // off or the network changes, and a stale address makes a dead link.
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_address.clear();
+    }
 
     std::thread([]() {
         std::string found;

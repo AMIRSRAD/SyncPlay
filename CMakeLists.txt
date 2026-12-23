@@ -13,6 +13,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(LibDataChannel CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(miniupnpc CONFIG REQUIRED)
 find_path(MINIAUDIO_INCLUDE_DIRS "miniaudio.h")
 
 set(MPV_ROOT "C:/packages/mpv" CACHE PATH "mpv root")
@@ -36,6 +37,7 @@ if (WIN32)
             core/update_check.cpp
             core/net_proxy.cpp
             core/public_ip.cpp
+            core/port_mapping.cpp
             sync/sync_session.cpp
             sync/sync_manager.cpp
             network/signaling_client.cpp
@@ -71,6 +73,8 @@ if (WIN32)
             imgui_vendor
             LibDataChannel::LibDataChannel
             nlohmann_json::nlohmann_json
+            miniupnpc::miniupnpc
+            ws2_32
             ${MPV_ROOT}/lib/mpv.lib
             d3d11
             dxgi
@@ -118,4 +122,32 @@ if (WIN32)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${CMAKE_CURRENT_SOURCE_DIR}/assets/SyncPlay.ico
             $<TARGET_FILE_DIR:SyncPlay>/assets/SyncPlay.ico)
+endif()
+
+# Session/protocol tests: loopback only, no window, no real settings touched.
+#   cmake -DSYNCPLAY_BUILD_TESTS=ON ... ; ctest -j 8
+option(SYNCPLAY_BUILD_TESTS "Build the session tests" OFF)
+if (WIN32 AND SYNCPLAY_BUILD_TESTS)
+    enable_testing()
+    add_executable(session_tests
+            tests/session_tests.cpp
+            core/port_mapping.cpp
+            core/utf.cpp
+            network/relay_voice.cpp
+            network/signaling_client.cpp
+            network/signaling_server.cpp
+            sync/sync_manager.cpp
+            sync/sync_session.cpp
+            ui/app_state.cpp)
+    target_include_directories(session_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${MINIAUDIO_INCLUDE_DIRS})
+    target_compile_definitions(session_tests PRIVATE RTC_STATIC NOMINMAX SYNCPLAY_TESTING)
+    target_link_libraries(session_tests PRIVATE LibDataChannel::LibDataChannel
+            nlohmann_json::nlohmann_json miniupnpc::miniupnpc iphlpapi ole32 shell32 user32 ws2_32)
+    foreach (t malformed spoof takeover host_blip offline_queue host_restart wrong_code leave_host
+               share slow_guest config guess_limit busy_port port_mapping)
+        file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/tests/${t})
+        add_test(NAME ${t} COMMAND session_tests ${t}
+                WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/tests/${t})
+        set_tests_properties(${t} PROPERTIES TIMEOUT 40)
+    endforeach ()
 endif()

@@ -32,3 +32,13 @@ inline bool EndsWith(const std::string& value, const std::string& suffix) {
         return false;
     return std::equal(suffix.rbegin(), suffix.rend(), value.rbegin());
 }
+
+// Cap a UTF-8 string at maxBytes without cutting a character in half.
+inline void TruncateUtf8(std::string& value, size_t maxBytes) {
+    if (value.size() <= maxBytes)
+        return;
+    size_t n = maxBytes;
+    while (n > 0 && (static_cast<unsigned char>(value[n]) & 0xC0) == 0x80)
+        --n;
+    value.resize(n);
+}

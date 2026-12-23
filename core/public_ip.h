@@ -14,8 +14,7 @@
 // the signaling port must also reach this machine (port forwarding or UPnP).
 // Callers must say so in the UI rather than implying the link will just work.
 
-// Kick off a background lookup if one is not already running or cached.
-// Safe to call repeatedly.
+// Kick off a fresh background lookup unless one is already running.
 void StartPublicIpLookup();
 
 // The discovered address ("203.0.113.4"), or empty while pending/failed.

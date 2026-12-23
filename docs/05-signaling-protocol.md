@@ -20,15 +20,20 @@
   to `"relay"`).
 - **Codes** are 6 uppercase chars from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (omits
   `0/O/1/I`), generated with a `thread_local mt19937` in `generateCode()`.
-- A guest joins by sending `join` with the code; the first peer claiming `role:"host"`
-  on a code becomes the authority. If a later real host joins an existing code, the
-  server closes the previous host socket.
+- A guest joins by sending `join` with the code. Codes the server did not create are
+  refused with `join_error` / `unknown_code`; the client leaves and tells the user.
+- Joining as `role:"host"` also needs the session's `hostKey`, a random secret the
+  server hands only to the host client in its own process. Knowing the code is not
+  enough to take over. When the real host reconnects, its previous socket is closed.
+- A session outlives its peers until the server stops, so a host whose own link blips
+  can always rejoin.
 
 ## Message types
 
 | `type` | Direction | Fields (besides `type`,`code`) | Meaning |
 |---|---|---|---|
-| `join` | client → server | `role`, `mode`, `name` | Join/identify on a session (`name` = display nickname) |
+| `join` | client → server | `role`, `mode`, `name`, `hostKey` | Join/identify on a session (`name` = display nickname; `hostKey` only for `role:"host"`) |
+| `join_error` | server → client | `reason` | Join refused: `unknown_code`, `not_host` or `too_many_attempts` |
 | `state` | host → guests | `timestamp`, `playing`, `speed`, `seq`, `lat` | Authoritative playback state (+ host one-way latency) |
 | `file` | host → guests | `size`, `duration`, `hash` | Source identity for verification (local hash or `url:<link>`) |
 | `open_url` | host → guests | `url` | Host is sharing a network stream URL (guest consent-prompts) |
@@ -79,7 +84,8 @@ only visible through that diff — there is no explicit leave message.
 ## Server authorization rules (`onTextMessage`)
 
 - Only **guests** may send `intent`.
-- Only the **host** may send `file` and `open_url`.
+- Only the **host** may send `state`, `file` and `open_url`.
+- Malformed messages (bad JSON, wrong field types) are dropped, never fatal.
 - `ping` is echoed as `pong` to the sender (works pre-join, so latency is known
   before the first `state`).
 - `state` / `file` / `chat` / `reaction` / `open_url` are rejected outside `relay`
@@ -121,15 +127,23 @@ case, useless to someone off the network. "Copy internet link" (host only) build
 same deep link against the public address instead, discovered on demand by asking a
 plain-text IP echo service over HTTPS (`core/public_ip.cpp`, IPv4 endpoint first).
 
-Three things this deliberately does **not** do:
+The same action asks the router to forward the port (`core/port_mapping.cpp`, UPnP). The
+router's own WAN address, when public, is preferred over the echo service's answer, which
+is wrong while a VPN or proxy is on. The link carries the router's outside port, which can
+differ from the local one.
 
-- **It is not started at startup.** The lookup discloses the user's IP to a third party,
-  so it only runs when the user explicitly asks for an internet link.
-- **It does not make the host reachable.** The address is only half the problem: inbound
-  TCP on the signaling port still has to arrive, which needs a port forward (or UPnP,
-  not implemented). The UI says so rather than implying the link will just work.
-- **It does not replace the LAN link.** Both are offered; substituting the public address
-  everywhere would break the LAN case, where it is usually unroutable from inside.
+- **Nothing runs at startup or on "host".** One step discloses the user's IP to a third
+  party and the other exposes a port, so both need an explicit click.
+- **Reachability is reported, not assumed.** No UPnP, a refusal, and a router without a
+  public address (CGNAT / double NAT) each show what to do instead. A full-tunnel VPN on
+  the host looks like "no UPnP": it captures traffic to the router too.
+- **It does not replace the LAN link**, whose address is usually the only one that works
+  from inside the network.
+
+**Port fallback.** The configured port (49152) is tried first, then 28252–28254, then any
+free one. Links carry the port, so guests need nothing. The server checks that the port is
+free before binding, because the WebSocket library's `SO_REUSEADDR` would otherwise let two
+Windows programs share it silently.
 
 An IPv6 result is bracketed (`ws://[2a00:…]:49152`) — unbracketed colons in a URL
 authority parse as a port separator.
@@ -167,11 +181,20 @@ path is chosen by `resolveSharePath` (Downloads + de-dup).
 > joins it to Downloads. Any port of this protocol must do the same — an unsanitized
 > name is an arbitrary-file-write hole. See [06-findings-and-issues.md](06-findings-and-issues.md) item 1.
 
+**Consent.** The receiver writes into `%TEMP%/SyncPlay-incoming` under a random name.
+Only when the user accepts the prompt *and* the checksum matches is the file moved to
+Downloads; declining deletes it. The sender needs no change, so this works with any peer.
+
+**Pacing.** Chunks are 32 KB. The sender waits while its socket has more than 64 KB
+unsent, and the server keeps a separate queue per peer for `share_*`, so `state` and
+chat go ahead of file data. A transfer with no data for 90 s is dropped.
+
 ## Security model (as implemented)
 
-- No TLS, no authentication beyond knowing the 6-char code (code space 32⁶ ≈ 1.07e9,
-  no rate limiting).
-- Anyone who can reach the port and present a valid code joins. The host must expose
-  an inbound TCP port (firewall rule).
-- Treat it as **trusted-LAN-only**. The design doc's "encrypted channel" / "no
+- No TLS: chat, voice and shared files can be read by anyone on the network path.
+- Guests need only the code (32⁶ ≈ 1.07e9) or the session password. After 10 wrong codes an
+  address is refused for 5 minutes, even with the right code (`too_many_attempts`).
+- Only the holder of the `hostKey` can act as host.
+- The host must accept an inbound TCP port (firewall rule).
+- Treat it as **trusted people only**, and use a VPN over the internet for privacy. The design doc's "encrypted channel" / "no
   metadata on server" claims do not hold for this relay path.

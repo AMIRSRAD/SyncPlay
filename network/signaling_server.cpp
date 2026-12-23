@@ -5,6 +5,7 @@
 #include <random>
 #include <unordered_set>
 
+#include "../core/json_utils.h"
 #include "../core/logging.h"
 #include "../core/string_utils.h"
 #include "../core/utf.h"
@@ -50,7 +51,7 @@ bool isPrivateIPv4Text(const std::string& text) {
 }
 
 std::string resolveLocalIPv4() {
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(SYNCPLAY_TESTING)
     ULONG size = 0;
     const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     if (GetAdaptersAddresses(AF_INET, flags, nullptr, nullptr, &size) != ERROR_BUFFER_OVERFLOW)
@@ -166,6 +167,38 @@ SignalingServer::~SignalingServer() {
     stop();
 }
 
+namespace {
+constexpr int kMaxWrongCodes = 10;
+constexpr auto kWrongCodeWindow = std::chrono::minutes(5);
+
+// The WebSocket library binds with SO_REUSEADDR, which on Windows lets two
+// programs share a port: a second host would look fine and never see a guest.
+// A plain bind fails in that case.
+bool portIsFree(const char* bindAddress, uint16_t port) {
+#ifdef _WIN32
+    WSADATA wsa{};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+        return true;
+    bool free = true;
+    const SOCKET probe = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (probe != INVALID_SOCKET) {
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(port);
+        inet_pton(AF_INET, bindAddress, &addr.sin_addr);
+        free = bind(probe, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+        closesocket(probe);
+    }
+    WSACleanup();
+    return free;
+#else
+    (void)bindAddress;
+    (void)port;
+    return true;
+#endif
+}
+} // namespace
+
 bool SignalingServer::start(uint16_t port) {
     stop();
     rtc::WebSocketServer::Configuration cfg;
@@ -177,13 +210,21 @@ bool SignalingServer::start(uint16_t port) {
         bindAddress.clear();
         m_preferredAddress.clear();
     }
+#ifdef SYNCPLAY_TESTING
+    const std::string bindForLog = "127.0.0.1"; // tests: no firewall prompt
+#else
     const std::string bindForLog = "0.0.0.0";
+#endif
     cfg.bindAddress = bindForLog;
     LogInfo("signaling") << "Starting signaling server bind " << bindForLog
                          << " requested port " << port
                          << " preferred advertise "
                          << (bindAddress.empty() ? std::string("auto") : bindAddress)
                          << std::endl;
+    if (port != 0 && !portIsFree(bindForLog.c_str(), port)) {
+        LogWarn("signaling") << "Port " << port << " is in use or reserved" << std::endl;
+        return false;
+    }
     try {
         m_server = std::make_unique<rtc::WebSocketServer>(cfg);
     } catch (const std::exception& e) {
@@ -216,6 +257,7 @@ void SignalingServer::stop() {
     LogInfo("signaling") << "Stopping signaling server port " << m_port << std::endl;
     m_peers.clear();
     m_sessions.clear();
+    m_wrongCodes.clear();
     m_server->stop();
     m_server.reset();
     m_port = 0;
@@ -230,8 +272,18 @@ std::string SignalingServer::createSession() {
 
     auto session = std::make_shared<Session>();
     session->codes.push_back(code);
+    session->mode = "relay";
+    static const char hex[] = "0123456789abcdef";
+    std::random_device rng;
+    for (int i = 0; i < 32; ++i)
+        session->hostKey.push_back(hex[rng() & 15u]);
     m_sessions[code] = session;
     return code;
+}
+
+std::string SignalingServer::hostKey(const std::string& code) const {
+    const auto it = m_sessions.find(code);
+    return it == m_sessions.end() || !it->second ? std::string() : it->second->hostKey;
 }
 
 bool SignalingServer::addAlias(const std::string& alias, const std::string& targetCode) {
@@ -292,13 +344,72 @@ void SignalingServer::setPreferredInterface(const std::string& address) {
 
 void SignalingServer::pumpEvents() {
     m_events.drain();
+    flushShareQueues();
+}
+
+bool SignalingServer::guessingBlocked(const std::string& address) {
+    const auto it = m_wrongCodes.find(address);
+    if (it == m_wrongCodes.end())
+        return false;
+    if (std::chrono::steady_clock::now() - it->second.last > kWrongCodeWindow) {
+        m_wrongCodes.erase(it);
+        return false;
+    }
+    return it->second.count >= kMaxWrongCodes;
+}
+
+void SignalingServer::recordWrongCode(const std::string& address) {
+    const auto now = std::chrono::steady_clock::now();
+    if (m_wrongCodes.size() > 1024)
+        std::erase_if(m_wrongCodes, [&](const auto& entry) {
+            return now - entry.second.last > kWrongCodeWindow;
+        });
+    WrongCodes& record = m_wrongCodes[address];
+    ++record.count;
+    record.last = now;
+}
+
+void SignalingServer::queueShare(rtc::WebSocket* socket, const std::string& payload) {
+    const auto it = m_peers.find(socket);
+    if (it == m_peers.end())
+        return;
+    it->second.shareQueue.push_back(payload);
+    it->second.shareQueuedBytes += payload.size();
+}
+
+void SignalingServer::flushShareQueues() {
+    // Small enough that a state message waits a fraction of a second at worst
+    // on a slow uplink; refilled every frame, so a LAN still runs at full speed.
+    constexpr size_t kMaxInFlight = 64 * 1024;
+    constexpr size_t kMaxPerPump = 1024 * 1024;
+    for (auto& entry : m_peers) {
+        PeerInfo& peer = entry.second;
+        size_t sent = 0;
+        while (!peer.shareQueue.empty() && peer.socket && peer.socket->isOpen() &&
+               sent < kMaxPerPump && peer.socket->bufferedAmount() < kMaxInFlight) {
+            const std::string payload = std::move(peer.shareQueue.front());
+            peer.shareQueue.pop_front();
+            peer.shareQueuedBytes -= payload.size();
+            sent += payload.size();
+            peer.socket->send(payload);
+        }
+    }
+}
+
+size_t SignalingServer::shareBacklogBytes() const {
+    size_t worst = 0;
+    for (const auto& entry : m_peers)
+        worst = std::max(worst, entry.second.shareQueuedBytes);
+    return worst;
 }
 
 void SignalingServer::onClientConnected(const std::shared_ptr<rtc::WebSocket>& socket) {
     if (!socket)
         return;
     rtc::WebSocket* raw = socket.get();
-    m_peers[raw] = {std::string(), std::string(), std::string(), socket};
+    PeerInfo peer;
+    peer.socket = socket;
+    m_peers[raw] = std::move(peer);
     LogInfo("signaling") << "Client connected " << raw << std::endl;
 
     socket->onMessage({}, [this, raw](rtc::string text) {
@@ -325,13 +436,16 @@ void SignalingServer::onSocketDisconnected(rtc::WebSocket* socket) {
     auto peerIt = m_peers.find(socket);
     if (peerIt == m_peers.end())
         return;
-    PeerInfo info = peerIt->second;
+    const std::string code = peerIt->second.code;
     m_peers.erase(peerIt);
+    leaveSession(socket, code);
+}
 
-    if (info.code.empty())
+void SignalingServer::leaveSession(rtc::WebSocket* socket, const std::string& code) {
+    if (code.empty())
         return;
 
-    auto sessionIt = m_sessions.find(info.code);
+    auto sessionIt = m_sessions.find(code);
     if (sessionIt == m_sessions.end())
         return;
     auto session = sessionIt->second;
@@ -347,15 +461,22 @@ void SignalingServer::onSocketDisconnected(rtc::WebSocket* socket) {
                                              return guest && guest.get() == socket;
                                          }), session->guests.end());
 
-    if (!session->host && session->guests.empty()) {
-        for (const auto& code : session->codes)
-            m_sessions.erase(code);
-        return;
-    }
+    // An empty session is kept: unknown codes are rejected, so dropping it would
+    // lock the host out after a brief disconnect. stop() clears everything.
     sendPeerUpdate(session);
 }
 
 void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& message) {
+    // Anything that can reach the port can send anything. A field of the wrong
+    // type makes the JSON accessors throw; drop the message, never the app.
+    try {
+        handleTextMessage(socket, message);
+    } catch (const std::exception& e) {
+        LogWarn("signaling") << "Dropped malformed message: " << e.what() << std::endl;
+    }
+}
+
+void SignalingServer::handleTextMessage(rtc::WebSocket* socket, const std::string& message) {
     if (!socket)
         return;
 
@@ -370,7 +491,7 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
         auto pingPeer = m_peers.find(socket);
         if (pingPeer != m_peers.end() && pingPeer->second.socket) {
             j["type"] = "pong";
-            pingPeer->second.socket->send(j.dump());
+            pingPeer->second.socket->send(DumpJson(j));
         }
         return;
     }
@@ -379,8 +500,7 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
         std::string role = ToLower(Trim(j.value("role", std::string())));
         std::string mode = normalizeMode(j.value("mode", std::string("relay")));
         std::string name = Trim(j.value("name", std::string()));
-        if (name.size() > 64)
-            name.resize(64);
+        TruncateUtf8(name, 64);
         LogInfo("signaling") << "Join request role " << role
                              << " code " << code
                              << " mode " << mode
@@ -390,13 +510,42 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
             return;
         }
 
-        if (m_sessions.find(code) == m_sessions.end()) {
-            auto session = std::make_shared<Session>();
-            session->codes.push_back(code);
-            session->mode = mode;
-            m_sessions[code] = session;
-            LogInfo("signaling") << "Created session " << code << " mode " << mode << std::endl;
+        const auto joining = m_peers.find(socket);
+        if (joining == m_peers.end())
+            return;
+        const auto reject = [&](const char* reason) {
+            LogWarn("signaling") << "Join rejected; " << reason << std::endl;
+            joining->second.socket->send(DumpJson({{"type", "join_error"}, {"reason", reason}}));
+        };
+        // "address:port"; the port differs per connection.
+        std::string address = joining->second.socket->remoteAddress().value_or(std::string());
+        address = address.substr(0, address.rfind(':'));
+        const auto isHostKey = [&](const std::string& wanted) {
+            return role == "host" && !hostKey(wanted).empty() &&
+                   j.value("hostKey", std::string()) == hostKey(wanted);
+        };
+        // Refused even with the right code, or a guesser would still learn it.
+        // Someone already inside (renaming, reconnecting) is not guessing.
+        if (joining->second.code.empty() && guessingBlocked(address) && !isHostKey(code)) {
+            reject("too_many_attempts");
+            return;
         }
+        const auto found = m_sessions.find(code);
+        if (found == m_sessions.end() || !found->second) {
+            recordWrongCode(address);
+            reject("unknown_code");
+            return;
+        }
+        if (role == "host" && j.value("hostKey", std::string()) != found->second->hostKey) {
+            reject("not_host");
+            return;
+        }
+        // Moving to another session (or role) leaves the previous one first.
+        const std::string prevCode = joining->second.code;
+        const auto prev = m_sessions.find(prevCode);
+        if (prev != m_sessions.end() &&
+            (prev->second != found->second || joining->second.role != role))
+            leaveSession(socket, prevCode);
 
         auto session = m_sessions[code];
         if (!session)
@@ -441,7 +590,7 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
     if (peerIt == m_peers.end())
         return;
 
-    PeerInfo info = peerIt->second;
+    struct { std::string code, role; } const info{peerIt->second.code, peerIt->second.role};
     if (m_sessions.find(info.code) == m_sessions.end())
         return;
 
@@ -453,18 +602,18 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
         if (session->mode != "relay")
             return;
         j["code"] = info.code;
-        std::string payload = j.dump();
+        std::string payload = DumpJson(j);
         if (info.role == "host") {
             for (const auto& guest : session->guests) {
                 if (guest)
-                    guest->send(payload);
+                    queueShare(guest.get(), payload);
             }
         } else {
             if (session->host)
-                session->host->send(payload);
+                queueShare(session->host.get(), payload);
             for (const auto& guest : session->guests) {
                 if (guest && guest.get() != socket)
-                    guest->send(payload);
+                    queueShare(guest.get(), payload);
             }
         }
         LogInfo("signaling") << "Relay share " << type << " for " << info.code
@@ -482,7 +631,7 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
             return;
         }
         j["code"] = info.code;
-        std::string payload = j.dump();
+        std::string payload = DumpJson(j);
         if (session->host)
             session->host->send(payload);
         LogInfo("signaling") << "Relay intent for " << info.code << " from guest" << std::endl;
@@ -495,12 +644,12 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
             LogWarn("signaling") << "Relay message ignored outside relay session " << type << std::endl;
             return;
         }
-        if ((type == "file" || type == "open_url") && info.role != "host") {
+        if ((type == "state" || type == "file" || type == "open_url") && info.role != "host") {
             LogWarn("signaling") << "Relay message rejected; only host can send " << type << std::endl;
             return;
         }
         j["code"] = info.code;
-        std::string payload = j.dump();
+        std::string payload = DumpJson(j);
         if (type == "chat" || type == "state" || type == "reaction" ||
             type == "buffering") {
             if (info.role == "host") {
@@ -549,7 +698,7 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
             return;
 
         j["code"] = info.code;
-        const std::string payload = j.dump();
+        const std::string payload = DumpJson(j);
         target->send(payload);
         if (type == "relay_voice_frame") {
             LogDebug("signaling") << "Relay voice frame for " << info.code << std::endl;
@@ -564,7 +713,7 @@ void SignalingServer::onTextMessage(rtc::WebSocket* socket, const std::string& m
 std::string SignalingServer::generateCode() const {
     static const char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     static constexpr int alphabet_len = static_cast<int>(sizeof(alphabet) - 1);
-    static thread_local std::mt19937 rng{std::random_device{}()};
+    std::random_device rng; // the code is the only access control: not predictable
     std::uniform_int_distribution<int> dist(0, alphabet_len - 1);
     std::string code;
     code.reserve(6);
@@ -604,7 +753,7 @@ void SignalingServer::sendPeerUpdate(const std::shared_ptr<Session>& session) {
             {"hostName", hostName}
     };
     if (session->host)
-        session->host->send(hostPayload.dump());
+        session->host->send(DumpJson(hostPayload));
 
     nlohmann::json guestPayload{
             {"type", "peer_update"},
@@ -613,7 +762,7 @@ void SignalingServer::sendPeerUpdate(const std::shared_ptr<Session>& session) {
             {"names", guestNames},
             {"hostName", hostName}
     };
-    const std::string payload = guestPayload.dump();
+    const std::string payload = DumpJson(guestPayload);
     for (const auto& guest : session->guests) {
         if (guest)
             guest->send(payload);

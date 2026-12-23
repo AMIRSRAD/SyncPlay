@@ -107,7 +107,7 @@ struct AppState {
     char preferredInterface[128]{};
     char openWithExePath[512]{};
 
-    int signalingPort = 0;
+    int signalingPort = 49152;
     int subtitleTrack = 0;
     int audioTrack = 0;
     float subtitleOffset = 0.0f;

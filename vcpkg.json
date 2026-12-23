@@ -4,6 +4,7 @@
   "dependencies": [
     "libdatachannel",
     "miniaudio",
+    "miniupnpc",
     "nlohmann-json"
   ]
 }
