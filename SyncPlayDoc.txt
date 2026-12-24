@@ -1,3 +1,6 @@
+NOTE: this is the original design, kept as history. The app was built differently: there is
+no WebRTC/P2P, STUN/TURN or encryption. For how it really works, see docs/README.md.
+
 SyncPlay - Project Design Document
 Lightweight Windows Media Player with Relay or P2P Sync
 

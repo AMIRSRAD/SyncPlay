@@ -25,7 +25,7 @@ from `SyncPlayDoc.txt` (see [06-findings-and-issues.md](06-findings-and-issues.m
 ## At a glance
 
 - **Stack:** C++20, Win32 + Direct3D 11 (+ Direct2D/DirectWrite for text), Dear ImGui (vendored), libmpv (software render), libdatachannel (used *only* as a WebSocket impl), nlohmann-json, miniaudio.
-- **Size:** ~15,850 lines across 48 source files; ~5,450 of them in `src/main.cpp`.
+- **Size:** ~17,700 lines across 54 source files (tests included); ~5,550 of them in `src/main.cpp`.
 - **Transport:** host-run embedded WebSocket relay, default port **49152**, no TLS.
 - **Model:** one host + N guests. Sync, chat, reactions, the peer roster and file sharing
   are all multi-guest; **only voice** is limited to 1:1 (server-enforced).

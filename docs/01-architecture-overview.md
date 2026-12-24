@@ -109,37 +109,38 @@ the resulting authoritative `state`, which the guest then applies. This is gated
 | Media | libmpv, software render (`MPV_RENDER_API_TYPE_SW`), GPU decode via `hwdec` |
 | Networking | libdatachannel (WebSocket only), nlohmann-json |
 | HTTP client | WinHTTP (update check, OpenSubtitles, proxy detection) |
+| Router port opening | miniupnpc (UPnP, internet links only) |
 | Audio (voice) | miniaudio (header-only) |
 | Crash capture | DbgHelp `MiniDumpWriteDump` |
 
 ## Build
 
 - **Toolchain:** Windows, MSVC (Visual Studio C++), CMake 3.21+, Ninja, vcpkg.
-- **vcpkg deps** (`vcpkg.json`): `libdatachannel`, `miniaudio`, `nlohmann-json`.
+- **vcpkg deps** (`vcpkg.json`): `libdatachannel`, `miniaudio`, `miniupnpc`, `nlohmann-json`.
 - **Not** vcpkg-managed: libmpv (external SDK at `MPV_ROOT`, default
   `C:/packages/mpv`) and ImGui (vendored).
-- CRT forced to dynamic (`MultiThreadedDLL`); `RTC_STATIC` links libdatachannel statically.
+- CRT forced to dynamic (`MultiThreadedDLL`). libdatachannel and miniupnpc ship as DLLs next to the exe.
 - Output: `cmake-build-release/SyncPlay.exe` (GUI subsystem, no console).
 - Post-build copies `assets/SyncPlay.png` + `.ico` next to the exe.
 
 ```powershell
 cmake -S . -B cmake-build-release -G Ninja `
   -DCMAKE_BUILD_TYPE=Release `
-  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg-master/scripts/buildsystems/vcpkg.cmake `
+  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
   -DVCPKG_TARGET_TRIPLET=x64-windows `
   -DMPV_ROOT=C:/packages/mpv
 cmake --build cmake-build-release --target SyncPlay
 ```
 
 Linked Windows system libs: `d3d11 dxgi d2d1 dwrite comdlg32 ole32 shell32 user32
-gdi32 iphlpapi dwmapi windowscodecs`.
+gdi32 iphlpapi dwmapi windowscodecs dbghelp winhttp`.
 
 ## Project layout
 
 ```
 assets/       app icon + runtime image assets
 core/         helpers: clock, controller iface, sha1, base64, logging, task queue,
-              utf, crash_dump, update_check, net_proxy
+              utf, json, crash_dump, update_check, net_proxy, public_ip, port_mapping
 media/        libmpv helpers + OpenSubtitles client
 network/      signaling server + client + relay voice
 packaging/    Inno Setup script + build_installer.ps1
@@ -148,6 +149,7 @@ render/       software render thread + D3D texture upload + blur/accent sampling
 scripts/      register_file_associations.ps1
 src/          main.cpp — entry point + entire per-frame loop
 sync/         session orchestration + drift-correction algorithm
+tests/        session + protocol tests (ctest, loopback only)
 third_party/  vendored ImGui + mpv dev package
 ui/           AppState + config persistence + extracted panels + widget helpers
 .github/      release CI workflow
@@ -161,7 +163,7 @@ ui/           AppState + config persistence + extracted panels + widget helpers
 - Watch-later (resume) positions: `%APPDATA%/SyncPlay/watch_later/`
 - Log (opt-in): `%APPDATA%/SyncPlay/syncplay.log`
 - Crash dumps: `%APPDATA%/SyncPlay/crash-YYYYMMDD-HHMMSS.dmp`
-- Received shared files: user's **Downloads** folder (`FOLDERID_Downloads`).
+- Incoming shared files: `%TEMP%/SyncPlay-incoming` until accepted, then the user's **Downloads** folder (`FOLDERID_Downloads`).
 - Registrations under `HKCU\Software\Classes` (per-user, no admin):
   - "Open With" ProgId `SyncPlay.Video` for `.mp4/.mkv/.mov/.avi/.webm`.
   - `syncplay://` URL protocol for invite links.

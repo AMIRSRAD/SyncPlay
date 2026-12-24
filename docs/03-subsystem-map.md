@@ -1,51 +1,53 @@
 # 03 — Subsystem Map
 
-Module-by-module reference. Sizes are approximate.
+Module-by-module reference. Search for the symbol names; line numbers are left out
+because they go stale.
 
-## `src/main.cpp` (~4,300 lines)
+## `src/main.cpp`
 
 The entry point and the entire per-frame loop. It is mostly straight-line ImGui
 immediate-mode code plus in-place lambdas, not a set of standalone functions.
 
 Notable contents:
-- **`wWinMain`** (~line 691) — all init: DPI awareness, COM, icon loading
+- **`wWinMain`** — all init: DPI awareness, COM, icon loading
   (PNG→BGRA via WIC, rounded-corner mask, HICON), window class + borderless window
   (`WS_POPUP|WS_THICKFRAME`), custom chrome, D3D device, ImGui context/style/fonts,
   mpv handle + SW render context + render thread, `load_config`, the
   `MpvPlaybackController` + `SyncSession`, and the main loop.
-- **`MpvPlaybackController`** (~641) — the `PlaybackController` over `mpv_handle*`.
+- **`MpvPlaybackController`** — the `PlaybackController` over `mpv_handle*`.
 - **Chat / timeline helpers** — `ChatTimestamp`, `FormatBytes`, `ChatStatusLabel`,
   `TrimChatHistory` (caps chat at 200), `AppendSystemTimelineChip` (deduped system
   events), and label generators (`TransportTimelineLabel`, `FileTimelineLabel`,
   `VoiceTimelineLabel`).
-- **DirectWrite text rendering** — `RenderChatTextTexture` (~260) rasterizes
+- **DirectWrite text rendering** — `RenderChatTextTexture` rasterizes
   complex-script/emoji chat text and the chat input to BGRA textures via D2D/DWrite/WIC
   with word-wrap, font fallback, and caret hit-testing; cached in `chatTextCache`
   (cap 400). `NeedsComplexText` decides ASCII fast-path vs the DWrite path.
 - **Icon/image helpers** — `LoadPngBGRA`, `CreateTextureFromBGRA`,
   `CreateIconFromBGRA`, `LoadIconFromFile`, `ApplyRoundedMask`.
-- **Shell integration** — `RegisterOpenWith` (~610) writes the per-user ProgId +
+- **Shell integration** — `RegisterOpenWith` writes the per-user ProgId +
   `OpenWithProgids` for video extensions, then `SHChangeNotify`.
-- **Loop body, part 2** (~2150–4512) — the bottom control/timeline bar, all panels
+- **Loop body, part 2** — the bottom control/timeline bar, all panels
   (Session / Call / Chat+Files / Subs / Settings), global keyboard shortcuts, the
   right-click video context menu, toasts, Render+Present, debounced autosave (≥2s),
   and the careful shutdown order.
 
-UI control flow uses `requestOnly()` (~1362) to decide whether a control mutates
+UI control flow uses `requestOnly()` to decide whether a control mutates
 mpv locally (+ `notifyLocalAction`) or sends a guest **intent**.
 
-## `core/` — header-only utilities (+ one .cpp)
+## `core/` — shared utilities
 
 | File | Purpose |
 |---|---|
-| `playback_clock.h` | Monotonic position estimator on `steady_clock` (offset + running-anchor + speed); `syncTo()` aligns to a peer. Not thread-safe. |
-| `playback_controller.h` | Abstract media-control interface (decouples sync from mpv). |
-| `task_queue.h` | Mutex-guarded FIFO of `std::function<void()>`; `drain()` swaps out under lock and runs callbacks outside it. Used to marshal network callbacks to the UI thread. |
-| `logging.h` | Thread-safe logger → `%APPDATA%/SyncPlay/syncplay.log` + `OutputDebugStringA`, gated by an atomic enable flag; RAII `LogLine` (`LogInfo/Warn/Debug`). |
-| `sha1.h` | Self-contained SHA-1 + hex helpers. Used for the RFC 6455 WebSocket handshake and file-transfer integrity. |
-| `base64.h` | RFC 4648 encode/decode. Used for the WS handshake and for binary payloads (voice frames, file chunks). |
-| `string_utils.h` | `Trim`, `ToLower`, `StartsWith`, `EndsWith` (ASCII). |
-| `utf.{h,cpp}` | `Utf8FromWide` / `WideFromUtf8` via Win32 (Windows-only). |
+| `playback_clock.h` | Monotonic position estimator on `steady_clock` (offset + running-anchor + speed). **Currently unused.** |
+| `playback_controller.h` | Abstract media-control interface (decouples sync from mpv). `isSeeking()` = a seek has not landed yet. |
+| `task_queue.h` | Mutex-guarded FIFO of `std::function<void()>`; `drain()` swaps out under lock and runs callbacks outside it; a callback that throws is logged, not fatal. Used to marshal network callbacks to the UI thread. |
+| `logging.h` | Thread-safe logger → `%APPDATA%/SyncPlay/syncplay.log` + `OutputDebugStringA`, gated by an atomic enable flag; RAII `LogLine` (`LogInfo/Warn/Debug`). Past 10 MB it starts a new file and keeps one `.old.log`. |
+| `sha1.h` | Self-contained SHA-1 + hex helpers. Used for media identity (first 2 MB) and file-transfer integrity. |
+| `base64.h` | RFC 4648 encode/decode. Used for binary payloads (voice frames, file chunks). |
+| `string_utils.h` | `Trim`, `ToLower`, `StartsWith`, `EndsWith` (ASCII), `TruncateUtf8` (never splits a character). |
+| `json_utils.h` | `DumpJson` / `JsonValue` — JSON output and reads that do not throw on bad UTF-8 or a wrong type. |
+| `utf.{h,cpp}` | `Utf8FromWide` / `WideFromUtf8` and `PathFromUtf8` / `Utf8FromPath`. Always use the path pair: `std::filesystem::path(std::string)` assumes the ANSI code page. |
 | `crash_dump.{h,cpp}` | `InstallCrashHandler` — `SetUnhandledExceptionFilter` + `MiniDumpWriteDump` → `%APPDATA%/SyncPlay/crash-*.dmp` (static buffers only, no CRT/alloc in the handler). |
 | `update_check.{h,cpp}` | Background WinHTTP call to the GitHub Releases API at startup; parses `tag_name`, compares to `SYNCPLAY_VERSION`, exposes the newer version to the UI (toast + About). Silent on any failure. Honours the app proxy. |
 | `net_proxy.{h,cpp}` | `DetectSystemProxy` (reads the Windows/IE proxy via `WinHttpGetIEProxyConfigForCurrentUser`, picks the https/http entry) + `Set/GetAppProxy` (the proxy the app should use; "" = direct). The WinHTTP helpers read it per request. |
@@ -67,15 +69,16 @@ mpv locally (+ `notifyLocalAction`) or sends a guest **intent**.
 
 ## `network/`
 
-- **`signaling_server.{h,cpp}`** (~580 lines) — `rtc::WebSocketServer` host. Enumerates
+- **`signaling_server.{h,cpp}`** — `rtc::WebSocketServer` host. Enumerates
   NICs via Windows IP Helper (`GetAdaptersAddresses`, prefers RFC1918 private IPv4,
   skips loopback/link-local), groups sockets into `Session`s by code, routes/relays
   messages with role+mode authorization, broadcasts `peer_update`, and generates
-  6-char codes (`generateCode`) from an ambiguity-free alphabet.
-  - `Session { host; vector<guests>; codes (incl aliases); mode (always "relay") }`
+  6-char codes (`generateCode`) from an ambiguity-free alphabet. Also: the `hostKey` check,
+  the wrong-code limit, and a separate share queue per peer with `share_flow`.
+  - `Session { host; vector<guests>; codes (incl aliases); hostKey; mode (always "relay") }`
   - `PeerInfo { code; role; socket }`
   - `NetworkInterface { name; address }`
-- **`signaling_client.{h,cpp}`** (~480 lines) — per-peer `rtc::WebSocket` wrapper.
+- **`signaling_client.{h,cpp}`** — per-peer `rtc::WebSocket` wrapper.
   Normalizes the URL, wires `onOpen/onClosed/onError/onMessage` (all marshalled to a
   `TaskQueue` and guarded by a `m_generation` counter so stale-socket callbacks are
   dropped), JSON-encodes all outbound `send*` methods, and buffers outbound messages
@@ -88,7 +91,9 @@ mpv locally (+ `notifyLocalAction`) or sends a guest **intent**.
     `disconnect()` clears the arm flag.
   - **Proxy:** `setProxy(url)` routes the WebSocket through an HTTP proxy; loopback
     targets always connect directly so self-hosting still works.
-- **`relay_voice.{h,cpp}`** (~320 lines) — `RelayVoice` duplex audio over miniaudio
+- **`safe_send.h`** — `SafeSend`, the only way to send on a socket: the library throws when
+  the peer has just gone.
+- **`relay_voice.{h,cpp}`** — `RelayVoice` duplex audio over miniaudio
   (`MINIAUDIO_IMPLEMENTATION` defined here; s16/48kHz/mono). A realtime
   `audioCallback` enqueues captured PCM (cap 64 frames) and drains a `VoiceQueue`
   (`voice_queue.h`, skips old audio when more than 250 ms waits) of incoming frames
@@ -128,10 +133,15 @@ The heart of the app — see [04-sync-algorithm.md](04-sync-algorithm.md).
 - `sync_state.h` — `struct SyncState { double time; bool playing; double speed; uint64_t seq; }`.
 - `sync_manager.{h,cpp}` — `SyncManager`: the drift-correction state machine
   (`applyState`) + `Role { Host, Guest }`.
-- `sync_session.{h,cpp}` (~1,160 lines) — `SyncSession`: owns the `SyncManager`,
+- `sync_session.{h,cpp}` — `SyncSession`: owns the `SyncManager`,
   `SignalingServer`, `SignalingClient`, and `RelayVoice`; handles lifecycle,
   broadcast cadence, control intents, file verification, chat, voice gating, and
   chunked file transfer.
+
+## `tests/`
+
+`session_tests.cpp` runs real sessions over loopback with fake players, one ctest case per
+behaviour. Configure with `-DSYNCPLAY_BUILD_TESTS=ON`, then `ctest -j 5`.
 
 ## `ui/`
 

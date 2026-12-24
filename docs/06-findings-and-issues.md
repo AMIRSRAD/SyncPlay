@@ -34,7 +34,7 @@ aspirational. Anyone using the doc as a spec will be misled.
 > replaces illegal characters); `resolveSharePath` now uses it. The companion
 > `FILE|` chat open-vector is also closed (see item 1b).
 
-`SyncSession::resolveSharePath` (`sync/sync_session.cpp:1028`) builds the download path
+At the time, `SyncSession::resolveSharePath` built the download path
 as `downloadsDir() / Trim(name)` where `name` is supplied by the remote peer
 (`share_meta`). Only `Trim()` is applied.
 
@@ -62,13 +62,14 @@ could open an arbitrary path, UNC share, or executable.
 
 ### 2. No transport encryption / weak auth — [verified] · trusted-LAN only
 Plain `ws://`, no TLS. The only access control is knowing the 6-char session code
-(32⁶ ≈ 1.07e9, no rate limiting). Chat, files, and voice travel in cleartext. Fine for
+(32⁶ ≈ 1.07e9) or the password; since 1.3.0 ten wrong codes block an address for 5 minutes, and
+acting as host needs a secret key. Chat, files, and voice travel in cleartext. Fine for
 a trusted LAN; not safe over an untrusted network. (See
 [05-signaling-protocol.md](05-signaling-protocol.md).)
 
 ### 3. Session password stored in plaintext — [observed]
 `sessionPassword` is held in `AppState` and written verbatim to
-`%APPDATA%/SyncPlay/config.json` (`ui/app_state.cpp:136`). The file is readable by the
+`%APPDATA%/SyncPlay/config.json`. The file is readable by the
 user's profile; no obfuscation/encryption.
 
 ---
@@ -80,7 +81,7 @@ user's profile; no obfuscation/encryption.
 > out-params and reads them back; `wWinMain` restores them onto mpv right after
 > `load_config` so they survive restarts.
 
-`save_config` writes `j["volume"]` and `j["speed"]` (`ui/app_state.cpp:192-193`), but
+`save_config` writes `j["volume"]` and `j["speed"]`, but
 `load_config` never reads them back, and `src/main.cpp` (which calls `load_config` at
 line 1053) only ever reads volume/speed *from mpv at runtime*. Net effect: a user's
 volume and playback speed silently reset to defaults on every launch.
@@ -124,7 +125,8 @@ preferred interface for binding — it only affects the advertised `serverUrl()`
 
 ### 9. Voice is raw PCM over base64 JSON — [verified]
 s16/48 kHz/mono, base64'd in `relay_voice_frame` (~768 kbps + ~33% base64 inflation),
-no Opus/codec, no jitter buffer beyond a 64-frame drop cap. Very heavy compared to a
+no Opus/codec. Received audio more than 250 ms behind is skipped (1.3.1), but there is no
+real jitter buffer. Very heavy compared to a
 real WebRTC/Opus path.
 
 ### 10. Realtime audio callback takes a mutex — [observed]
@@ -157,9 +159,7 @@ destination after the row `memcpy` (mpv writes `bgr0`).
   shared `BeginPanelImpl` in `ui/panel_utils.cpp`.
 - `RenderChatTextTexture` / chat texture caches hold D3D SRVs; release paths *appear*
   balanced but any early-return that skips a release would leak. *Left as-is.*
-- `dpiScale` is computed once at startup; fonts are baked at that scale and not
-  rebaked when the window moves to a different-DPI monitor. *Needs a build to do
-  safely (see below).*
+- ✅ **FIXED** — fonts are rebaked when the window moves to a different-DPI monitor.
 - Several session setters are called every frame a panel is visible rather than on
   change (idempotent, but wasteful).
 
@@ -217,11 +217,12 @@ destination after the row `memcpy` (mpv writes `bgr0`).
   deliberate LAN-convenience choice).
 - **#7 preferred-interface bind** — binding `0.0.0.0` works; honoring the preferred
   interface for the *bind* (not just the advertised URL) is a behavior change.
-- **Reconcile `SyncPlayDoc.txt`** with reality (it describes an unbuilt WebRTC P2P design).
+- **`SyncPlayDoc.txt`** describes an unbuilt WebRTC P2P design. It is kept as history and says
+  so at the top.
+- **`core/playback_clock.h` is unused** and could be removed.
 - ~~**Single-instance invite handoff**~~ — **done.** A `syncplay://` link clicked while
   the app is running is forwarded to the existing instance over `WM_COPYDATA`
-  (`src/main.cpp:1025` finds the existing window and sends `WM_COPYDATA`;
-  `platform/platform.cpp:580` receives it).
+  (sent from `wWinMain`, received in `platform/platform.cpp`).
 - ~~**Invite links auto-joined without confirmation**~~ — **fixed (1.3.0).** Reported by
   the Android port. `syncplay://` carries an arbitrary relay URL, and joining hands
   playback authority (play/pause/seek/speed), chat and the `open_url` prompt to whoever

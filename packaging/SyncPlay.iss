@@ -46,7 +46,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "stage\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Registry]
-; syncplay:// invite links open the app and auto-join the session.
+; syncplay:// invite links open the app, which asks before joining.
 Root: HKA; Subkey: "Software\Classes\syncplay"; ValueType: string; ValueData: "URL:SyncPlay Session Link"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\syncplay"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\syncplay\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""

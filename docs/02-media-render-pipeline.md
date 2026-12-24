@@ -24,14 +24,15 @@ under the ImGui UI. Configured in `src/main.cpp` at init:
 
 Four actors touch video state:
 
-1. **Main / UI thread** — runs `wWinMain`'s `while (running)` loop
-   (`src/main.cpp` ~1566–4512). Per iteration:
+1. **Main / UI thread** — runs `wWinMain`'s `while (running)` loop in
+   `src/main.cpp`. Per iteration:
    1. `PeekMessage` pump → `WndProc` (sets `g_pending*` globals, `g_dropPath`).
    2. Honor `g_requestExit` / `WM_QUIT`.
    3. `session.tick()` — pumps networking/sync/voice and drains the task queue.
    4. Apply pending fullscreen / play-toggle / dropped-file requests.
    5. `mpv_wait_event(0)` drain — on `MPV_EVENT_FILE_LOADED` reset scrub state,
-      refresh `localFile` from mpv's `path`, reapply subtitle style.
+      refresh `localFile` from mpv's `path`, reapply subtitle style;
+      on `MPV_EVENT_PLAYBACK_RESTART` (a seek or load has landed) broadcast the new position.
    6. Poll mpv props (pause/duration/time-pos/volume/speed/playlist).
    7. Push `localFile` size/duration/hash to the session for peer verification.
    8. Upload the SW frame via `update_video_texture` (only when `frameCounter` changed).
@@ -154,13 +155,14 @@ the live edge for a stale buffer.
 
 While a *host's* stream is reloading, state broadcasts are suppressed
 (see [04-sync-algorithm.md](04-sync-algorithm.md)) — a reloading player reports position
-0, which would hard-seek every guest to the start.
+0, which would hard-seek every guest to the start. They stay suppressed until the seek back to
+the last good position has landed, not just until the file is open.
 
 ## The playback adapter
 
 `core/playback_controller.h` defines an abstract `PlaybackController`
-(`loadFile/play/pause/seek/setSpeed/isPlaying/currentTime/duration/speed`).
-`MpvPlaybackController` in `src/main.cpp` (~line 641) implements it over an
+(`loadFile/play/pause/seek/setSpeed/isPlaying/currentTime/duration/speed/isSeeking`).
+`MpvPlaybackController` in `src/main.cpp` implements it over an
 `mpv_handle*` using `mpv_command` / `mpv_get_property` / `mpv_set_property`.
 
 This decouples the **sync layer from mpv**: `SyncSession` and `SyncManager` only
@@ -177,7 +179,7 @@ dependency on libmpv.
 
 ## Video color / subtitle pass-through
 
-`src/main.cpp` (~1447–1529) mirrors `AppState` values into mpv properties:
+`src/main.cpp` mirrors `AppState` values into mpv properties:
 - `applyVideoColor` → brightness/contrast/saturation/gamma/hue
 - `applyToneMapping` → tone-mapping mode table
   (`auto/clip/linear/gamma/reinhard/hable/mobius/bt.2390`) + param + target-peak

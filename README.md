@@ -175,7 +175,8 @@ Output: `cmake-build-release/SyncPlay.exe`.
 ### Tests
 
 Configure with `-DSYNCPLAY_BUILD_TESTS=ON`, build, then run `ctest -j 5` in the build
-folder. The tests use loopback only and never touch your settings or Downloads.
+folder. The tests use loopback only and never touch your settings or Downloads. They need the
+vcpkg DLLs (`vcpkg_installed/x64-windows/bin`) beside `session_tests.exe`.
 
 ### Packaging & releases
 
@@ -205,8 +206,9 @@ subsystem map, sync algorithm, and the signaling protocol.
 
 - Windows only.
 - Transport is a host relay server (not WebRTC P2P); the host must be reachable by guests.
-- Session security is trusted-LAN-oriented: plain `ws://`, access gated only by the
-  6-char code. Don't expose it on an untrusted network.
+- Session security is trusted-LAN-oriented: plain `ws://`, access is by the 6-char code
+  or a password (repeated wrong codes are blocked). Nothing is encrypted.
+- Everyone in a session should run the same recent version.
 - Voice is one-to-one and uncompressed (fine on LAN, heavy over the internet).
 
 ## Project Layout
