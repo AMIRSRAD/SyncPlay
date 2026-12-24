@@ -24,8 +24,8 @@ always leaves `seq = 0`; the real sequence number is assigned by
 
 `SyncSession::tick()` is called every frame from the main loop. It pumps the
 server/client/voice and drives the file-share sender, then — **only if** hosting
-**and** `transportConnected` **and** the local player `isPlaying()` — calls
-`sendStateNow()` every `m_sendInterval = 1500 ms`.
+**and** `transportConnected` — calls `sendStateNow()` every `m_sendInterval = 1500 ms`
+while playing.
 
 `sendStateNow()` captures local state, stamps `seq`, and (gated on
 `m_localFile.valid && guestCount > 0`) sends
@@ -42,9 +42,10 @@ host never sent a correction. The app calls `notifyLocalAction` on
 `MPV_EVENT_PLAYBACK_RESTART`. A port whose player reports the target at once can send
 immediately.
 
-> ⚠️ The host only broadcasts **while playing**. A pause is propagated by the single
-> immediate send at the moment of pausing — there is no pause heartbeat/re-send, so a
-> dropped pause packet can leave a guest still playing.
+**While paused the state is repeated every 5 s** (`m_pausedSendInterval`), so a guest that
+missed the pause still stops. Nothing is repeated when the duration is unknown: with no
+media loaded the player reports 0:00. Some live streams have no duration either, so they
+get no repeat.
 
 ## Guest apply path
 
@@ -60,7 +61,10 @@ immediately.
 3. Record `m_lastRemoteTime` and `m_lastRemoteAt = steady_clock::now()`.
 4. Update remote playing/speed bookkeeping (fires Play/Pause/Speed UI actions on change).
 5. Decide `allowImmediate` (true only within the 1500 ms post-seek window).
-6. Call `m_sync.applyState(state, allowImmediate)`.
+6. If this repeats the paused state already applied, and we are paused and within 1 s of it
+   (or still seeking there), stop here. A seek can land slightly off target; correcting
+   that on every repeat would never settle.
+7. Call `m_sync.applyState(state, allowImmediate)`.
 
 So drift correction now converges to **true** alignment rather than a
 latency-offset one.
@@ -120,8 +124,8 @@ blacks out `state` for the duration; guests keep playing undisturbed and resync 
 first real state afterwards.
 
 **A guest resyncs immediately after loading a shared stream.** Accepting an `open_url`
-starts playback at 0:00, and a *paused* host broadcasts nothing — so without this the
-guest sits at the start while the host is an hour in. `resyncToLastKnownState` applies
+starts playback at 0:00, and a *paused* host repeats its state only every 5 s (not at all
+up to 1.3.1) — so without this the guest sits at the start while the host is an hour in. `resyncToLastKnownState` applies
 the newest state received, extrapolated forward by the elapsed time if the host was
 playing, with an immediate (non-gradual) seek.
 
@@ -133,8 +137,9 @@ Guest UI actions don't touch its own mpv. `requestPlay/Pause/Seek/SeekDelta/Spee
 
 Host `onRelayIntent` → `applyControlIntent` (gated on `hosting && m_allowGuestControl
 && m_localFile.valid`): executes play/pause/seek/seek_delta/speed, dispatches a UI
-action, then `sendStateNow()` to rebroadcast the authoritative result. Unknown
-actions are ignored. `m_allowGuestControl` lets the host lock out guest control.
+action, then `sendStateNow()` to rebroadcast the authoritative result. `seek` and
+`seek_delta` return early instead: their state is sent when the seek lands (see above).
+Speed is limited to 0.25–4 and seek targets to 0 or more. Unknown actions are ignored. `m_allowGuestControl` lets the host lock out guest control.
 
 ## Clock handling
 
@@ -173,8 +178,9 @@ guest consent prompt) and re-sent to late joiners.
 
 On an unexpected disconnect the client auto-rejoins with backoff (see
 [03-subsystem-map.md](03-subsystem-map.md)). When the host's connection comes back
-(`onConnectionStateChanged` while hosting + joined) it re-pushes file info, any
-active shared URL, and current state, so guests resync automatically after a blip.
+(`onConnectionStateChanged` while hosting + joined) it re-pushes file info and current
+state, so guests resync automatically after a blip. The shared URL is not re-sent then:
+guests already have it, and it goes out whenever the guest count grows.
 
 ## Two-peer assumptions
 
@@ -185,8 +191,6 @@ for one.
 
 ## Dead / vestigial code
 
-- `SyncManager::update()` only `captureState()`s and discards it (Host) or does
-  nothing (Guest). Real broadcasting is in `SyncSession::tick()`/`sendStateNow()`.
 - Guest-originated state is unreachable: `sendStateNow()` early-returns when
   `!m_hostingSession`.
 
@@ -195,8 +199,8 @@ for one.
 | Field | Value | Meaning |
 |---|---|---|
 | `m_sendInterval` | 1500 ms | host state broadcast period (while playing) |
+| `m_pausedSendInterval` | 5000 ms | host state repeat period (while paused) |
 | `m_pingInterval` | 2000 ms | RTT ping cadence (both sides) |
 | `m_allowImmediateSeekWindow` | 1500 ms | guest snap-seek window after a local seek |
-| `m_shareChunkSize` | 128 KB | file-share chunk size |
+| `m_shareChunkSize` | 32 KB | file-share chunk size |
 | `m_shareMaxBytes` | 2 GB | max shared-file size |
-| `m_shareSendInterval` | 2 ms | file-share send pacing |

@@ -34,16 +34,17 @@ static int g_failed = 0;
          if (!ok) ++g_failed; } while (0)
 
 struct FakePlayer : PlaybackController {
-    double t = 0, sp = 1;
+    double t = 0, sp = 1, dur = 7200;
+    int seeks = 0;
     bool playing = false;
     bool loadFile(const std::string&) override { return true; }
     void play() override { playing = true; }
     void pause() override { playing = false; }
-    void seek(double x) override { t = x; }
+    void seek(double x) override { t = x; ++seeks; }
     void setSpeed(double s) override { sp = s; }
     bool isPlaying() const override { return playing; }
     double currentTime() const override { return t; }
-    double duration() const override { return 7200; }
+    double duration() const override { return dur; }
     double speed() const override { return sp; }
 };
 
@@ -723,6 +724,36 @@ static void share_flow() {
     reader.join();
 }
 
+// A paused host repeats its state, without disturbing guests that are fine.
+static void pause_repeat() {
+    FakePlayer a, missed, off, starved;
+    SyncSession h(&a), g1(&missed), g2(&off), g3(&starved);
+    host(h, 28231);
+    a.t = 100;
+    for (auto* g : {&g1, &g2, &g3})
+        join(h, *g, 28231, h.sessionCode());
+    const Sessions all{&h, &g1, &g2, &g3};
+    h.notifyLocalAction();
+    CHECK(pump(all, 3s, [&] { return missed.t == 100 && off.t == 100 && starved.t == 100; }));
+    pump(all, 300ms);
+    missed.playing = true; // as if the pause never arrived
+    missed.t = 130;
+    off.t = 100.2; // its seek landed slightly off target
+    off.seeks = 0;
+    g3.setLocalBuffering(true);
+    starved.t = 90;
+    starved.seeks = 0;
+    CHECK(pump(all, 7s, [&] { return !missed.playing && missed.t == 100; }));
+    pump(all, 5500ms); // at least one more repeat
+    CHECK(off.seeks == 0);
+    CHECK(starved.seeks == 0);
+    g3.setLocalBuffering(false);
+    CHECK(starved.t == 100 && starved.seeks == 1);
+    a.t = a.dur = 0; // the host pressed stop
+    pump(all, 5500ms);
+    CHECK(missed.t == 100);
+}
+
 static void config() {
     const fs::path base = fs::absolute("cfg");
     fs::remove_all(base);
@@ -758,7 +789,8 @@ int main(int argc, char** argv) {
         {"leave_host", leave_host}, {"share", share}, {"slow_guest", slow_guest}, {"config", config},
         {"guess_limit", guess_limit}, {"busy_port", busy_port}, {"port_mapping", port_mapping},
         {"dead_guests", dead_guests}, {"bad_url", bad_url}, {"password_case", password_case}, {"url_offers", url_offers},
-        {"voice_delay", voice_delay}, {"share_flow", share_flow}};
+        {"voice_delay", voice_delay}, {"share_flow", share_flow},
+        {"pause_repeat", pause_repeat}};
     bool ran = false;
     for (const auto& [name, fn] : cases) {
         if (argc > 1 && std::string(argv[1]) == name) {

@@ -264,6 +264,8 @@ private:
     uint64_t m_localStateSeq = 0;
     uint64_t m_lastRemoteSeq = 0;
     double m_lastRemoteTime = 0.0;
+    // Guest: position of the paused state we last applied; negative = none.
+    double m_appliedPauseTime = -1.0;
     std::chrono::steady_clock::time_point m_lastRemoteAt{};
     bool m_remotePlayingKnown = false;
     bool m_remotePlaying = false;
@@ -272,6 +274,7 @@ private:
 
     std::chrono::steady_clock::time_point m_lastSend{};
     std::chrono::milliseconds m_sendInterval{1500};
+    std::chrono::milliseconds m_pausedSendInterval{5000};
     std::chrono::steady_clock::time_point m_lastPing{};
     std::chrono::milliseconds m_pingInterval{2000};
     std::chrono::steady_clock::time_point m_allowImmediateSeekUntil{};

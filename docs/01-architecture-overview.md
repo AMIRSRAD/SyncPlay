@@ -44,7 +44,7 @@ client/server — see [06-findings-and-issues.md](06-findings-and-issues.md).
 | | Host | Guest |
 |---|---|---|
 | Authoritative clock | ✅ source of truth | ❌ follows host |
-| Sends `state` packets | ✅ every 1500ms while playing (+ on actions) | ❌ never (early-returns) |
+| Sends `state` packets | ✅ every 1.5 s playing, 5 s paused (+ on actions) | ❌ never (early-returns) |
 | Drives playback directly | ✅ | only if it *is* the host; otherwise sends **intents** |
 | Sends control `intent` | ❌ | ✅ (host executes + re-broadcasts) |
 | Sends `file` identity | ✅ | ❌ |
@@ -75,7 +75,7 @@ the resulting authoritative `state`, which the guest then applies. This is gated
 - Synced URL sessions (host shares a stream URL; guests consent-prompt then join).
 - Text chat with per-message status, sender avatars, and a "system timeline".
 - Floating **emoji reactions** relayed to everyone over the video.
-- Chunked file sharing (128 KB chunks, ≤2 GB, SHA-1, → Downloads) + combined Files view.
+- Chunked file sharing (32 KB chunks, ≤2 GB, SHA-1, → Downloads) + combined Files view.
 - Optional 1:1 voice via the relay (miniaudio capture/playback).
 - `syncplay://` invite links (registered per-user + by installer). The linked URL is
   untrusted, so joining is **confirmed in a dialog**, never automatic (see 05).

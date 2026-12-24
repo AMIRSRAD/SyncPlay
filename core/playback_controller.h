@@ -14,4 +14,6 @@ public:
     virtual double currentTime() const = 0;
     virtual double duration() const = 0;
     virtual double speed() const = 0;
+    // A seek is still on its way, so currentTime() may be the old position.
+    virtual bool isSeeking() const { return false; }
 };

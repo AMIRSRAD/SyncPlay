@@ -375,6 +375,7 @@ void SyncSession::disconnectSession() {
     m_signalingClient.disconnect();
     m_joinError.clear();
     m_offeredUrl.clear();
+    m_appliedPauseTime = -1.0;
     if (m_signalingServer.isRunning())
         m_signalingServer.stop();
     m_relayVoice.stop();
@@ -428,11 +429,14 @@ void SyncSession::tick() {
     }
 
     if (m_hostingSession && transportConnected()) {
-        if (m_player && m_player->isPlaying()) {
-            if (now - m_lastSend >= m_sendInterval) {
-                sendStateNow();
-                m_lastSend = now;
-            }
+        // Repeated while paused too, more slowly, so a guest that missed the pause
+        // cannot play on forever. Not with nothing loaded: after "stop" the player
+        // reports 0:00, which would pull every guest back to the start.
+        const bool playing = m_player && m_player->isPlaying();
+        const bool due = now - m_lastSend >= (playing ? m_sendInterval : m_pausedSendInterval);
+        if (due && m_player && (playing || m_player->duration() > 0.0)) {
+            sendStateNow();
+            m_lastSend = now;
         }
     }
 }
@@ -768,6 +772,7 @@ bool SyncSession::resyncToLastKnownState() {
         time += std::clamp(elapsed, 0.0, 120.0) * speed;
     }
     m_sync.applyState(SyncState{time, playing, speed, m_lastRemoteSeq}, true);
+    m_appliedPauseTime = playing ? -1.0 : time;
     return true;
 }
 
@@ -825,7 +830,16 @@ void SyncSession::onRelayState(double time, bool playing, double speed, uint64_t
     const auto now = std::chrono::steady_clock::now();
     const bool allowImmediate = (m_allowImmediateSeekUntil.time_since_epoch().count() != 0) &&
                                 (now <= m_allowImmediateSeekUntil);
+    // The paused host repeats itself. A seek may land a little off target (or
+    // still be loading); seeking again on every repeat would never settle.
+    if (!playing && !allowImmediate && m_player && !m_player->isPlaying() &&
+        m_appliedPauseTime >= 0.0 && std::abs(time - m_appliedPauseTime) < 0.001 &&
+        (m_player->isSeeking() || std::abs(time - m_player->currentTime()) < 1.0)) {
+        m_player->setSpeed(speed);
+        return;
+    }
     m_sync.applyState(s, allowImmediate);
+    m_appliedPauseTime = playing ? -1.0 : time;
     if (allowImmediate)
         m_allowImmediateSeekUntil = std::chrono::steady_clock::time_point{};
 }

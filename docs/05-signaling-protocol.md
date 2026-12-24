@@ -6,8 +6,9 @@
   libdatachannel's `rtc::WebSocket` (client) and `rtc::WebSocketServer` (host).
   No `rtc::PeerConnection` / `rtc::DataChannel` anywhere — libdatachannel is used
   *purely* as a WebSocket library.
-- Every message is a **JSON text frame** with a `"type"` field and a `"code"`
-  field (the server stamps/overwrites `code` when relaying). Binary payloads
+- Every message is a **JSON text frame** with a `"type"` field. Relayed messages also
+  carry `"code"` (the server stamps/overwrites it). `ping`, `peer_update`, `join_error`
+  and `share_flow` have no `code`; `pong` echoes the `ping`. Binary payloads
   (voice PCM, file chunks) are **base64-encoded inside the JSON**.
 - Default port **49152**. The server always binds `0.0.0.0` (the "preferred
   interface" setting only affects the advertised URL, not the bind — see
@@ -19,7 +20,7 @@
   holding one **host** socket and N **guest** sockets, plus a `mode` (always coerced
   to `"relay"`).
 - **Codes** are 6 uppercase chars from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (omits
-  `0/O/1/I`), generated with a `thread_local mt19937` in `generateCode()`.
+  `0/O/1/I`), generated from `std::random_device` in `generateCode()`.
 - A guest joins by sending `join` with the code. Codes the server did not create are
   refused with `join_error` / `unknown_code`; the client leaves and tells the user.
 - Codes and session passwords **ignore letter case** on the server (1.3.1), because join

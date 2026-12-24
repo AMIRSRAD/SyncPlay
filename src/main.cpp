@@ -784,6 +784,10 @@ public:
         return mpv_get_double(m_mpv, "speed", 1.0);
     }
 
+    bool isSeeking() const override {
+        return m_mpv && mpv_get_flag(m_mpv, "seeking", false);
+    }
+
 private:
     mpv_handle* m_mpv = nullptr;
 };

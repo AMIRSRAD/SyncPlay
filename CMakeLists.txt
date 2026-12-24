@@ -6,7 +6,7 @@ endif()
 # Single source of truth for the app version: the About tab reads it via the
 # SYNCPLAY_VERSION compile definition and packaging/build_installer.ps1 parses
 # this line. Bump it here only.
-project(SyncPlay VERSION 1.3.1 LANGUAGES CXX)
+project(SyncPlay VERSION 1.3.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -145,7 +145,8 @@ if (WIN32 AND SYNCPLAY_BUILD_TESTS)
             nlohmann_json::nlohmann_json miniupnpc::miniupnpc iphlpapi ole32 shell32 user32 ws2_32)
     foreach (t malformed spoof takeover host_blip offline_queue host_restart wrong_code leave_host
                share slow_guest config guess_limit busy_port port_mapping
-               dead_guests bad_url password_case url_offers voice_delay share_flow host_new_code)
+               dead_guests bad_url password_case url_offers voice_delay share_flow host_new_code
+               pause_repeat)
         file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/tests/${t})
         add_test(NAME ${t} COMMAND session_tests ${t}
                 WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/tests/${t})
