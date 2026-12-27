@@ -7,9 +7,8 @@
 // Asks the router (UPnP IGD) to forward the hosting port to this PC, so internet
 // invite links work without manual router setup.
 //
-// Only ever started by an explicit "copy internet link": a LAN-only session must
-// not expose a port to the internet. The mapping is leased, renewed while the
-// session lasts, and removed when it ends.
+// Only for rooms open to the internet: a LAN-only session must not expose a port. The
+// mapping is leased, renewed while the session lasts, and removed when it ends.
 struct PortMappingStatus {
     enum class State {
         Idle,
@@ -22,6 +21,7 @@ struct PortMappingStatus {
     uint16_t internalPort = 0;
     uint16_t externalPort = 0;
     std::string externalIp; // the router's own WAN address; only set when public
+    bool routerFound = false; // it speaks UPnP, even if it refused
 };
 
 // lanAddresses: this PC's IPv4 addresses, most likely one first. Discovery is a

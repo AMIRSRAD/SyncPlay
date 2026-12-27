@@ -1,155 +1,106 @@
-cmake_minimum_required(VERSION 3.21)
-if (MSVC)
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
-endif()
+cmake_minimum_required(VERSION 3.25)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 
-# Single source of truth for the app version: the About tab reads it via the
-# SYNCPLAY_VERSION compile definition and packaging/build_installer.ps1 parses
-# this line. Bump it here only.
-project(SyncPlay VERSION 1.3.2 LANGUAGES CXX)
+# Single source of truth for the app version (About page, installer, updates).
+project(SyncPlay VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(MPV_ROOT "$ENV{SYNCPLAY_MPV}" CACHE PATH "libmpv SDK: include/ lib/ bin/") # see CMakePresets.json
+option(SYNCPLAY_BUILD_TESTS "Build the tests" OFF)
 
+add_compile_options(/utf-8 /permissive- /Zc:__cplusplus /W3 /MP4)
+# RelWithDebInfo as fast and as clean as Release, only with a .pdb. Incremental linking patches the
+# old .exe instead of writing a new one, and has produced one that crashed before main().
+string(REPLACE "/Ob1" "/Ob2" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+foreach (kind EXE SHARED)
+    string(REPLACE "/INCREMENTAL" "/INCREMENTAL:NO /OPT:REF /OPT:ICF" CMAKE_${kind}_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_${kind}_LINKER_FLAGS_RELWITHDEBINFO}")
+endforeach ()
+add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui GuiPrivate Qml Quick QuickPrivate QuickControls2 Svg Network ShaderTools)
 find_package(LibDataChannel CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(miniupnpc CONFIG REQUIRED)
-find_path(MINIAUDIO_INCLUDE_DIRS "miniaudio.h")
+find_package(Opus CONFIG REQUIRED)
+find_package(OpenSSL REQUIRED)
+find_path(MINIAUDIO_INCLUDE_DIRS "miniaudio.h" REQUIRED)
+find_path(SPEEXDSP_INCLUDE_DIRS "speex/speex_echo.h" REQUIRED)
+find_library(SPEEXDSP_LIBRARY NAMES speexdsp REQUIRED)
+qt_standard_project_setup(REQUIRES 6.8)
 
-set(MPV_ROOT "C:/packages/mpv" CACHE PATH "mpv root")
+# Portable session core: no Qt, no UI. Used by the app and by the tests.
+file(GLOB CORE_SOURCES CONFIGURE_DEPENDS core/*.cpp network/*.cpp sync/*.cpp src/voice/*.cpp)
+add_library(syncplay_core STATIC ${CORE_SOURCES})
+target_include_directories(syncplay_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+        PRIVATE ${MINIAUDIO_INCLUDE_DIRS} ${SPEEXDSP_INCLUDE_DIRS})
+target_compile_definitions(syncplay_core PUBLIC SYNCPLAY_VERSION="${PROJECT_VERSION}")
+target_link_libraries(syncplay_core PUBLIC LibDataChannel::LibDataChannel
+        nlohmann_json::nlohmann_json
+        PRIVATE miniupnpc::miniupnpc Opus::opus OpenSSL::Crypto ${SPEEXDSP_LIBRARY}
+        ws2_32 iphlpapi winhttp dbghelp shell32 ole32 user32)
 
-# Win32 + D3D11 ImGui migration target (Windows only)
-if (WIN32)
-    add_executable(SyncPlay
-            src/main.cpp
-            SyncPlay.rc
-            platform/platform.cpp
-            render/render_sw.cpp
-            media/mpv_helpers.cpp
-            media/opensubtitles.cpp
-            ui/app_state.cpp
-            ui/ui_helpers.cpp
-            ui/panel_utils.cpp
-            ui/panels.cpp
-            platform/file_dialog.cpp
-            core/utf.cpp
-            core/crash_dump.cpp
-            core/update_check.cpp
-            core/net_proxy.cpp
-            core/public_ip.cpp
-            core/port_mapping.cpp
-            sync/sync_session.cpp
-            sync/sync_manager.cpp
-            network/signaling_client.cpp
-            network/signaling_server.cpp
-            network/relay_voice.cpp
-            )
-endif()
+# SYNCPLAY_UI_DEMO swaps everything behind the UI for tests/ui_demo: the same interfaces with
+# fixed people, films and messages, so the look can be checked without a film or a network.
+option(SYNCPLAY_UI_DEMO "UI with demo content instead of the real services" OFF)
+file(GLOB APP_HEADERS CONFIGURE_DEPENDS src/app/*.h src/player/*.h src/session/*.h src/library/*.h
+        src/platform/*.h src/ui/*.h)
+if (SYNCPLAY_UI_DEMO)
+    file(GLOB APP_SOURCES CONFIGURE_DEPENDS src/ui/*.cpp tests/ui_demo/*.cpp)
+    list(FILTER APP_HEADERS EXCLUDE REGEX "src/player/(VideoSurface|FilmNode|PlayerPrivate)\\.h$")
+else ()
+    file(GLOB APP_SOURCES CONFIGURE_DEPENDS src/app/*.cpp src/player/*.cpp src/session/*.cpp
+            src/library/*.cpp src/platform/*.cpp src/ui/*.cpp)
+endif ()
+list(APPEND APP_SOURCES ${APP_HEADERS})
+qt_add_executable(SyncPlay WIN32 ${APP_SOURCES} SyncPlay.rc)
+set_source_files_properties(SyncPlay.rc PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/SyncPlay.ico"
+        COMPILE_DEFINITIONS "SYNCPLAY_VERSION_RC=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0")
 
-set(IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
-add_library(imgui_vendor
-        ${IMGUI_DIR}/imgui.cpp
-        ${IMGUI_DIR}/imgui_draw.cpp
-        ${IMGUI_DIR}/imgui_tables.cpp
-        ${IMGUI_DIR}/imgui_widgets.cpp
-        ${IMGUI_DIR}/imgui_demo.cpp
-        )
-target_include_directories(imgui_vendor PUBLIC ${IMGUI_DIR})
-target_compile_definitions(imgui_vendor PUBLIC IMGUI_USE_WCHAR32)
+file(GLOB_RECURSE QML_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS qml/*.qml)
+foreach (f ${QML_FILES})
+    get_filename_component(n ${f} NAME)
+    set_source_files_properties(${f} PROPERTIES QT_RESOURCE_ALIAS ${n})
+endforeach ()
+set_source_files_properties(qml/theme/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+file(GLOB QML_RESOURCES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS
+        qml/icons/*.svg qml/art/* qml/fonts/*.ttf assets/SyncPlay.png)
+qt_add_qml_module(SyncPlay URI SyncPlay VERSION 2.0 RESOURCE_PREFIX /qt/qml
+        QML_FILES ${QML_FILES} RESOURCES ${QML_RESOURCES} NO_PLUGIN)
 
-if (WIN32)
-    target_sources(SyncPlay PRIVATE
-            ${IMGUI_DIR}/backends/imgui_impl_win32.cpp
-            ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp
-            )
-endif()
+file(GLOB SHADERS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS
+        qml/shaders/*.frag qml/shaders/*.vert)
+if (SHADERS)
+    qt_add_shaders(SyncPlay "syncplay_shaders" PREFIX "/" FILES ${SHADERS} HLSL 50)
+endif ()
 
-if (WIN32)
-    set_source_files_properties(SyncPlay.rc PROPERTIES
-            OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/SyncPlay.ico")
+target_include_directories(SyncPlay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src/app src/player
+        src/session src/library src/platform src/ui ${MPV_ROOT}/include)
+target_link_libraries(SyncPlay PRIVATE syncplay_core Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick
+        Qt6::QuickPrivate Qt6::GuiPrivate Qt6::QuickControls2 Qt6::Svg Qt6::Network ${MPV_ROOT}/lib/mpv.lib
+        d3d11 dxgi dwmapi shell32 ole32 user32 gdi32 winhttp comdlg32 runtimeobject)
 
-    target_link_libraries(SyncPlay
-            PRIVATE
-            imgui_vendor
-            LibDataChannel::LibDataChannel
-            nlohmann_json::nlohmann_json
-            miniupnpc::miniupnpc
-            ws2_32
-            ${MPV_ROOT}/lib/mpv.lib
-            d3d11
-            dxgi
-            d2d1
-            dwrite
-            comdlg32
-            ole32
-            shell32
-            user32
-            gdi32
-            iphlpapi
-            dwmapi
-            windowscodecs
-            dbghelp
-            winhttp
-            )
-endif()
+if (SYNCPLAY_UI_DEMO)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    target_link_libraries(SyncPlay PRIVATE Qt6::Test)
+    target_compile_definitions(SyncPlay PRIVATE SYNCPLAY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+endif ()
+target_precompile_headers(SyncPlay PRIVATE <QtCore/QtCore> <QtQml/QQmlEngine> <QtQuick/QQuickWindow>
+        <functional> <memory> <string> <vector>)
+target_precompile_headers(syncplay_core PRIVATE <nlohmann/json.hpp> <rtc/rtc.hpp>
+        <functional> <memory> <string> <vector>)
 
-if (WIN32)
-    target_compile_definitions(SyncPlay PRIVATE RTC_STATIC NOMINMAX IMGUI_USE_WCHAR32
-            SYNCPLAY_VERSION="${PROJECT_VERSION}")
-endif()
+# libmpv asks for this file although we never use Vulkan: see there.
+add_library(vulkan-1 SHARED src/platform/vulkan/vulkan-1.cpp)
+set_target_properties(vulkan-1 PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} MSVC_RUNTIME_LIBRARY "")
+target_link_options(vulkan-1 PRIVATE /NOENTRY /NODEFAULTLIB)
+add_dependencies(SyncPlay vulkan-1)
 
-if (WIN32)
-    target_include_directories(SyncPlay
-            PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}
-            ${MPV_ROOT}/include
-            ${IMGUI_DIR}
-            ${MINIAUDIO_INCLUDE_DIRS}
-            )
-endif()
+add_custom_command(TARGET SyncPlay POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${MPV_ROOT}/bin/libmpv-2.dll $<TARGET_FILE_DIR:SyncPlay>/libmpv-2.dll)
 
-if (WIN32)
-    set_target_properties(SyncPlay PROPERTIES WIN32_EXECUTABLE TRUE)
-endif()
-
-if (WIN32)
-    add_custom_command(TARGET SyncPlay POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory
-            $<TARGET_FILE_DIR:SyncPlay>/assets
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${CMAKE_CURRENT_SOURCE_DIR}/assets/SyncPlay.png
-            $<TARGET_FILE_DIR:SyncPlay>/assets/SyncPlay.png
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${CMAKE_CURRENT_SOURCE_DIR}/assets/SyncPlay.ico
-            $<TARGET_FILE_DIR:SyncPlay>/assets/SyncPlay.ico)
-endif()
-
-# Session/protocol tests: loopback only, no window, no real settings touched.
-#   cmake -DSYNCPLAY_BUILD_TESTS=ON ... ; ctest -j 8
-option(SYNCPLAY_BUILD_TESTS "Build the session tests" OFF)
-if (WIN32 AND SYNCPLAY_BUILD_TESTS)
+if (SYNCPLAY_BUILD_TESTS)
     enable_testing()
-    add_executable(session_tests
-            tests/session_tests.cpp
-            core/port_mapping.cpp
-            core/utf.cpp
-            network/relay_voice.cpp
-            network/signaling_client.cpp
-            network/signaling_server.cpp
-            sync/sync_manager.cpp
-            sync/sync_session.cpp
-            ui/app_state.cpp)
-    target_include_directories(session_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${MINIAUDIO_INCLUDE_DIRS})
-    target_compile_definitions(session_tests PRIVATE RTC_STATIC NOMINMAX SYNCPLAY_TESTING)
-    target_link_libraries(session_tests PRIVATE LibDataChannel::LibDataChannel
-            nlohmann_json::nlohmann_json miniupnpc::miniupnpc iphlpapi ole32 shell32 user32 ws2_32)
-    foreach (t malformed spoof takeover host_blip offline_queue host_restart wrong_code leave_host
-               share slow_guest config guess_limit busy_port port_mapping
-               dead_guests bad_url password_case url_offers voice_delay share_flow host_new_code
-               pause_repeat)
-        file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/tests/${t})
-        add_test(NAME ${t} COMMAND session_tests ${t}
-                WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/tests/${t})
-        set_tests_properties(${t} PROPERTIES TIMEOUT 40)
-    endforeach ()
-endif()
+    add_subdirectory(tests)
+endif ()

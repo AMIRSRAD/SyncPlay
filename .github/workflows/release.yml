@@ -4,6 +4,9 @@
 # Release flow:
 #   1. bump project(SyncPlay VERSION x.y.z) in CMakeLists.txt, commit, push
 #   2. git tag vx.y.z && git push origin vx.y.z
+#
+# Everything the build takes from the internet is pinned here: files by SHA-256, vcpkg and the
+# actions by commit. To move to a newer version, change its address and its checksum together.
 
 name: Release
 
@@ -15,89 +18,235 @@ on:
 permissions:
   contents: write
 
+env:
+  DEPS: C:/deps
+  # The vcpkg libraries (versions and patches) are the ones of this commit.
+  VCPKG_COMMIT: 44819aa2a6c10e56065e2b0330e7d6c89d1d2574
+
 jobs:
   build-installer:
-    runs-on: windows-latest
+    # Not "latest": that one has a newer Visual Studio than Qt 6.11 is built with.
+    runs-on: windows-2022
+    timeout-minutes: 150
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Check the tag against CMakeLists.txt
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $line = Select-String -Path CMakeLists.txt -Pattern 'project\(SyncPlay VERSION ([0-9.]+)'
+          if (-not $line) { throw "No version found in CMakeLists.txt" }
+          $declared = $line.Matches[0].Groups[1].Value
+          if ($declared -ne $version) { throw "The tag says $version, CMakeLists.txt says $declared" }
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+          "RUNNER_IMAGE=$env:ImageVersion" >> $env:GITHUB_ENV
 
       - name: Set up MSVC environment
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
+          toolset: "14.44"
 
-      - name: Download libmpv dev SDK
+      # ---- downloads: Qt, libmpv, yt-dlp, Inno Setup, vcpkg.exe ----
+
+      - name: Restore the downloads
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: downloads
+        with:
+          path: ${{ env.DEPS }}/downloads
+          key: downloads-${{ hashFiles('.github/workflows/release.yml') }}
+          restore-keys: downloads-
+
+      - name: Download what is missing and check everything
         shell: pwsh
-        env:
-          # Authenticate the GitHub API call: unauthenticated api.github.com is
-          # rate-limited from Actions runner IPs and often returns 403.
-          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Stop"
-          # mpv has no official Windows dev SDK; zhongfly/mpv-winbuild publishes
-          # continuously-built dev packages. Pick the baseline x86_64 build (not
-          # v3 — that needs AVX2 which some users' CPUs lack).
-          $headers = @{ "User-Agent" = "SyncPlay-CI"; "Authorization" = "Bearer $env:GH_TOKEN" }
-          $rel = Invoke-RestMethod "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers $headers
-          $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d{8}' -and $_.name -notmatch 'v3' } | Select-Object -First 1
-          if (-not $asset) { throw "No mpv-dev-x86_64 asset found in latest mpv-winbuild release" }
-          Write-Host "Downloading $($asset.name)"
-          Invoke-WebRequest $asset.browser_download_url -OutFile mpv-dev.7z
-          7z x mpv-dev.7z -ompv-dev -y | Out-Null
+          $PSNativeCommandUseErrorActionPreference = $false # a failed address is followed by the next one
+          $files = @(
+            # libmpv, the LGPL build (baseline x86_64, not v3: that needs AVX2). mpv-winbuild deletes
+            # its builds after 30 days, so the same file must also lie in a release "build-files" of
+            # this repository (marked as pre-release: the app's update check must not see it).
+            @{ name = "mpv-dev.7z"
+               sha = "9919897592937602b174658177b70ed88b73a6a713ea44fcf805cb611222b18c"
+               urls = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/build-files/mpv-dev-lgpl-x86_64-20261226-git-b7b815eabe.7z",
+                      "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-26-b7b815eabe/mpv-dev-lgpl-x86_64-20261226-git-b7b815eabe.7z" }
+            # This header is missing in the archive; it is the one of the same mpv commit.
+            @{ name = "render_d3d11.h"
+               sha = "7b880453ee3c780b0d0f1c3f8ecaa1d23b289522f4c687e6857c8475f4a3f6fb"
+               urls = , "https://raw.githubusercontent.com/mpv-player/mpv/b7b815eabe3beb235afb02a209cd080a5053eca3/include/mpv/render_d3d11.h" }
+            @{ name = "yt-dlp.exe"
+               sha = "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6"
+               urls = , "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe" }
+            @{ name = "innosetup.exe"
+               sha = "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732"
+               urls = , "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe" }
+            # The program that belongs to VCPKG_COMMIT (scripts/vcpkg-tool-metadata.txt there).
+            @{ name = "vcpkg.exe"
+               sha = "da75e3312ff6881c89f6171363eedb92933b0f79456cd6ee636316edef860ff7"
+               urls = , "https://github.com/microsoft/vcpkg-tool/releases/download/2026-05-27/vcpkg.exe" }
+          )
+          # Qt 6.11.3 msvc2022_64: base, QML, SVG, the shader compiler, and WebP for the image formats.
+          $qt = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6113/qt6_6113_msvc2022_64/qt.qt6.6113"
+          $built = "Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"
+          foreach ($m in @(
+            @("qtbase", "", "68be61b613b963daf206834fdcc57dd3b84baff3082e50679e5846ca4a7a8b86"),
+            @("qtdeclarative", "", "7c1bb872495144f154d24931b0b58f817defbfd4099b0ac99372062bdfd2ac81"),
+            @("qtsvg", "", "e8c789e1a059601dd82114dd9560952891e7c8e94e1cb291166eb61d74800353"),
+            @("qtshadertools", ".addons.qtshadertools", "dd2bfa173037be6c1c5b6e4a3c1b27b19c2c3422b21ff0addc625f5c21cd407f"),
+            @("qtimageformats", ".addons.qtimageformats", "fb372c6f182a50306aa5321b7063e35644f35356a63d0980f4e67fc579f666fe"))) {
+            $files += @{ name = "$($m[0]).7z"; sha = $m[2]
+                         urls = , "$qt$($m[1]).win64_msvc2022_64/6.11.3-0-202610220312$($m[0])-$built" }
+          }
 
-          # Locate the pieces regardless of the archive's exact layout.
-          $dll = Get-ChildItem mpv-dev -Recurse -Filter libmpv-2.dll | Select-Object -First 1
-          if (-not $dll) { throw "libmpv-2.dll not found in the mpv-dev archive" }
-          $clientH = Get-ChildItem mpv-dev -Recurse -Filter client.h |
-                     Where-Object { $_.Directory.Name -eq 'mpv' } | Select-Object -First 1
-          if (-not $clientH) { throw "mpv headers (include/mpv/client.h) not found" }
-          $incParent = $clientH.Directory.Parent.FullName  # folder that contains mpv/
+          $dir = "$env:DEPS/downloads"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Get-ChildItem $dir | Where-Object { $_.Name -notin $files.name } | Remove-Item -Recurse -Force
+          foreach ($f in $files) {
+            $to = Join-Path $dir $f.name
+            if ((Test-Path $to) -and (Get-FileHash $to).Hash -eq $f.sha) { "cached      $($f.name)"; continue }
+            $ok = $false
+            foreach ($url in $f.urls) {
+              curl.exe -fsSL --retry 4 --retry-all-errors --connect-timeout 30 -o $to $url
+              if ($LASTEXITCODE) { "::warning::No answer from $url"; continue }
+              $hash = (Get-FileHash $to).Hash
+              if ($hash -eq $f.sha) { $ok = $true; break }
+              "::warning::Wrong checksum from ${url}: $hash"
+            }
+            if (-not $ok) {
+              if (Test-Path $to) { Remove-Item $to -Force }
+              throw "$($f.name): no source has the file with SHA-256 $($f.sha)"
+            }
+            "downloaded  $($f.name)"
+          }
 
-          New-Item -ItemType Directory -Force C:\packages\mpv\bin | Out-Null
-          New-Item -ItemType Directory -Force C:\packages\mpv\lib | Out-Null
-          New-Item -ItemType Directory -Force C:\packages\mpv\include | Out-Null
-          Copy-Item (Join-Path $incParent 'mpv') C:\packages\mpv\include\ -Recurse -Force
-          Copy-Item $dll.FullName C:\packages\mpv\bin\
+      - name: Keep the downloads
+        if: steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ env.DEPS }}/downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
 
-          # Build the MSVC import lib directly from the DLL's exports (no reliance
-          # on a shipped .def). The LIBRARY line MUST name the real DLL, or the exe
-          # imports a non-existent "mpv.dll" and fails to launch.
-          $names = & dumpbin /nologo /exports $dll.FullName |
-            ForEach-Object { if ($_ -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\w\S*)') { $matches[1] } } |
-            Where-Object { $_ }
-          if (-not $names) { throw "No exports parsed from libmpv-2.dll" }
-          @("LIBRARY libmpv-2.dll", "EXPORTS") + $names |
-            Set-Content C:\packages\mpv\lib\mpv.def -Encoding ascii
-          lib /nologo /def:C:\packages\mpv\lib\mpv.def /machine:x64 /out:C:\packages\mpv\lib\mpv.lib
-          Write-Host "Generated mpv.lib with $($names.Count) exports"
+      - name: Unpack Qt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($m in "qtbase", "qtdeclarative", "qtsvg", "qtshadertools", "qtimageformats") {
+            7z x "$env:DEPS/downloads/$m.7z" "-o$env:DEPS/qt" -y | Out-Null
+            if ($LASTEXITCODE) { throw "Unpacking $m failed" }
+          }
+          foreach ($f in "lib\cmake\Qt6\Qt6Config.cmake", "bin\windeployqt.exe") {
+            if (-not (Test-Path "$env:DEPS/qt/$f")) { throw "$f is not where it should be in the Qt archives" }
+          }
+
+      - name: Prepare libmpv
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $mpv = "$env:DEPS/mpv"
+          7z x "$env:DEPS/downloads/mpv-dev.7z" "-o$mpv" -y | Out-Null
+          if ($LASTEXITCODE) { throw "Unpacking libmpv failed" }
+          New-Item -ItemType Directory -Force "$mpv\bin", "$mpv\lib" | Out-Null
+          Move-Item "$mpv\libmpv-2.dll" "$mpv\bin\" -Force
+          Copy-Item "$env:DEPS/downloads/render_d3d11.h" "$mpv\include\mpv\"
+
+          # Build the MSVC import lib directly from the DLL's exports. The LIBRARY line MUST name the
+          # real DLL, or the exe imports a non-existent "mpv.dll" and fails to launch.
+          $names = @(dumpbin /nologo /exports "$mpv\bin\libmpv-2.dll" |
+            ForEach-Object { if ($_ -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(mpv_\w+)') { $matches[1] } })
+          if ($names -notcontains "mpv_render_context_create") { throw "No mpv exports found in libmpv-2.dll" }
+          @("LIBRARY libmpv-2.dll", "EXPORTS") + $names | Set-Content "$mpv\lib\mpv.def" -Encoding ascii
+          lib /nologo /def:"$mpv\lib\mpv.def" /machine:x64 /out:"$mpv\lib\mpv.lib"
+          if ($LASTEXITCODE) { throw "Making mpv.lib failed" }
+          "mpv.lib with $($names.Count) functions"
+
+      # ---- vcpkg libraries: the ones in vcpkg.json ----
+
+      - name: Restore the vcpkg libraries
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: libraries
+        with:
+          path: ${{ env.DEPS }}/vcpkg-built
+          # The image is part of the key because vcpkg builds again for another compiler.
+          key: vcpkg-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}-${{ env.RUNNER_IMAGE }}
+          restore-keys: vcpkg-${{ env.VCPKG_COMMIT }}-
+
+      - name: Build the vcpkg libraries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:VCPKG_ROOT = "$env:DEPS/vcpkg"
+          $env:VCPKG_BINARY_SOURCES = "clear;files,$env:DEPS/vcpkg-built,readwrite"
+          New-Item -ItemType Directory -Force $env:VCPKG_ROOT, "$env:DEPS/vcpkg-built" | Out-Null
+          git -C $env:VCPKG_ROOT init --quiet
+          git -C $env:VCPKG_ROOT fetch --quiet --depth 1 https://github.com/microsoft/vcpkg.git $env:VCPKG_COMMIT
+          if ($LASTEXITCODE) { throw "Could not fetch vcpkg $env:VCPKG_COMMIT" }
+          git -C $env:VCPKG_ROOT -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+          if ($LASTEXITCODE) { throw "Could not check out vcpkg" }
+          Copy-Item "$env:DEPS/downloads/vcpkg.exe" $env:VCPKG_ROOT
+          & "$env:VCPKG_ROOT\vcpkg.exe" install --triplet x64-windows --host-triplet x64-windows `
+            "--x-manifest-root=$env:GITHUB_WORKSPACE" "--x-install-root=$env:DEPS/installed" `
+            --clean-after-build --no-print-usage --disable-metrics
+          if ($LASTEXITCODE) { throw "vcpkg failed" }
+
+      - name: Keep the vcpkg libraries
+        if: steps.libraries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ env.DEPS }}/vcpkg-built
+          key: ${{ steps.libraries.outputs.cache-primary-key }}
+
+      # ---- SyncPlay ----
 
       - name: Configure
         shell: pwsh
-        run: >
-          cmake -S . -B cmake-build-release -G Ninja
-          -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
-          -DVCPKG_TARGET_TRIPLET=x64-windows
-          -DMPV_ROOT=C:/packages/mpv
+        # The same preset as on the development PC, with the places of this runner.
+        env:
+          SYNCPLAY_QT: ${{ env.DEPS }}/qt
+          SYNCPLAY_MPV: ${{ env.DEPS }}/mpv
+          SYNCPLAY_VCPKG: ${{ env.DEPS }}/vcpkg
+          SYNCPLAY_LIBS: ${{ env.DEPS }}/installed
+        run: cmake --preset env "-DCMAKE_CXX_COMPILER=cl" "-DSYNCPLAY_BUILD_TESTS=ON"
 
       - name: Build
         shell: pwsh
-        run: cmake --build cmake-build-release --target SyncPlay
+        run: cmake --build build/release
 
-      - name: Stage libmpv next to the exe
+      # Left out: the player's tests (test films and a real video output) and the window tests (a
+      # desktop). The voice tests use pretend sound devices. A second try, because some tests
+      # measure time and the runner is shared.
+      - name: Test
         shell: pwsh
-        run: Copy-Item C:\packages\mpv\bin\libmpv-2.dll cmake-build-release\
+        env:
+          SYNCPLAY_TEST: 1
+        run: >
+          ctest --test-dir build/release --output-on-failure --no-tests=error --timeout 180
+          --repeat until-pass:2 -E '^(player_tests|services_window_tests)$'
 
       - name: Install Inno Setup
         shell: pwsh
-        run: choco install innosetup -y --no-progress
+        run: |
+          $ErrorActionPreference = "Stop"
+          # The first place where build_installer.ps1 looks, so the runner's own copy is not used.
+          $dir = "$env:LOCALAPPDATA\Programs\Inno Setup 6"
+          $p = Start-Process "$env:DEPS/downloads/innosetup.exe" -Wait -PassThru -ArgumentList `
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=`"$dir`""
+          if ($p.ExitCode -or -not (Test-Path "$dir\ISCC.exe")) { throw "Inno Setup: exit $($p.ExitCode)" }
 
       - name: Build installer
         shell: pwsh
+        env:
+          # The runner has no graphics card; the script starts the app once to see that it is complete.
+          QSG_RHI_PREFER_SOFTWARE_RENDERER: 1
         run: |
-          $version = "$env:GITHUB_REF_NAME".TrimStart("v")
-          powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -Version $version -SkipBuild
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force packaging\tools | Out-Null
+          Copy-Item "$env:DEPS/downloads/yt-dlp.exe" packaging\tools\
+          # The script fetches the newest yt-dlp when this file is older than 14 days.
+          (Get-Item packaging\tools\yt-dlp.exe).LastWriteTime = Get-Date
+          powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -Version $env:APP_VERSION -SkipBuild
+          if ($LASTEXITCODE) { throw "build_installer.ps1 failed" }
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

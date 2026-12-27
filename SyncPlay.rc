@@ -1,3 +1,36 @@
+#include <winver.h>
 #include "resource.h"
 
+#ifndef SYNCPLAY_VERSION_RC // from CMakeLists.txt: 2,0,0,0
+#define SYNCPLAY_VERSION_RC 0,0,0,0
+#endif
+
 IDI_SYNCPLAY ICON "assets/SyncPlay.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION SYNCPLAY_VERSION_RC
+PRODUCTVERSION SYNCPLAY_VERSION_RC
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Amir Salar Saberi"
+            VALUE "FileDescription", "SyncPlay"
+            VALUE "FileVersion", SYNCPLAY_VERSION
+            VALUE "InternalName", "SyncPlay"
+            VALUE "OriginalFilename", "SyncPlay.exe"
+            VALUE "ProductName", "SyncPlay"
+            VALUE "ProductVersion", SYNCPLAY_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

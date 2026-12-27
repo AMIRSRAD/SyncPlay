@@ -1,10 +1,12 @@
 {
   "name": "syncplay",
-  "version-string": "0.1.0",
+  "version-string": "2.0.0",
   "dependencies": [
     "libdatachannel",
     "miniaudio",
     "miniupnpc",
-    "nlohmann-json"
+    "nlohmann-json",
+    "opus",
+    "speexdsp"
   ]
 }

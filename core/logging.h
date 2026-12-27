@@ -11,6 +11,8 @@
 #include <string>
 #include <ctime>
 
+#include "test_mode.h"
+
 #ifdef _WIN32
 extern "C" __declspec(dllimport) void __stdcall OutputDebugStringA(const char* lpOutputString);
 #endif
@@ -31,23 +33,7 @@ inline bool IsEnabled() {
 }
 
 inline std::filesystem::path LogFilePath() {
-#ifdef _WIN32
-    // Wide: the narrow variable is lossy for user names outside the ANSI page.
-    wchar_t* appdata = nullptr;
-    size_t len = 0;
-    _wdupenv_s(&appdata, &len, L"APPDATA");
-#else
-    const char* appdata = std::getenv("HOME");
-#endif
-    std::filesystem::path base = appdata ? std::filesystem::path(appdata) : std::filesystem::current_path();
-#ifdef _WIN32
-    if (appdata)
-        free(appdata);
-#endif
-    std::filesystem::path dir = base / "SyncPlay";
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    return dir / "syncplay.log";
+    return DataFolder() / "syncplay.log";
 }
 
 inline std::mutex& LogMutex() {

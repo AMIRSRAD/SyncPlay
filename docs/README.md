@@ -1,32 +1,36 @@
 # SyncPlay — Developer Understanding
 
-This folder documents how SyncPlay actually works, reconstructed by reading the
-entire source tree. It reflects the **shipped code**, which in places differs
-from `SyncPlayDoc.txt` (see [06-findings-and-issues.md](06-findings-and-issues.md)).
+How SyncPlay 2.0 works inside, written from the code. Where a document and the code differ, the code
+is right.
 
-> **One-line summary:** A Windows-only "watch-party" media player. Peers watch the same
-> source — either their *own local copy* of a file, or a stream URL the host shares
-> (direct/HLS/DASH, or a YouTube-style page URL resolved by yt-dlp). Media never passes
-> through a SyncPlay server. A host-authoritative
-> session keeps playback (play/pause/seek/speed), chat, file sharing, and optional
-> 1:1 voice in sync over a single plain-`ws://` relay the host runs.
+> **One-line summary:** a Windows video player in which one person hosts a room and everybody else's
+> film follows. The room server runs inside the host's app. Guests reach it over the local network,
+> through a port on the router, or over a direct WebRTC connection arranged through public meeting
+> servers. Between 2.x apps everything is encrypted.
 
 ## Contents
 
 | Doc | What it covers |
 |---|---|
-| [01-architecture-overview.md](01-architecture-overview.md) | What it is, the relay model, host/guest roles, build, dependencies, project layout |
-| [02-media-render-pipeline.md](02-media-render-pipeline.md) | libmpv software-render path, threading, D3D11 upload, yt-dlp page URLs, stream self-recovery |
-| [03-subsystem-map.md](03-subsystem-map.md) | Module-by-module reference: every directory, its key files and symbols |
-| [04-sync-algorithm.md](04-sync-algorithm.md) | `SyncState`, the drift-correction tiers, broadcast cadence, control intents, file verification |
-| [05-signaling-protocol.md](05-signaling-protocol.md) | The JSON-over-WebSocket wire protocol: message types, fields, authorization, codes, peer roster, invite-link trust |
-| [06-findings-and-issues.md](06-findings-and-issues.md) | Design-vs-reality drift, security issues, bugs, and performance notes |
+| [01-architecture-overview.md](01-architecture-overview.md) | The parts and how they talk, host and guest, the ways into a room, threads, build, data folder |
+| [02-media-render-pipeline.md](02-media-render-pipeline.md) | mpv on Qt's Direct3D 11 device, picture quality, streams, timeline pictures, the host's film, glass |
+| [03-subsystem-map.md](03-subsystem-map.md) | What each folder and file is for |
+| [04-sync-algorithm.md](04-sync-algorithm.md) | How films are kept in step, for 2.x and for 1.x |
+| [05-signaling-protocol.md](05-signaling-protocol.md) | Messages, joining, encryption, meeting servers, limits, notes for other implementations |
+| [06-findings-and-issues.md](06-findings-and-issues.md) | Security rules, traps, known limits, unfinished parts |
+
+[`v2/`](v2/) holds the working plans from which 2.0 was written. They explain why things are as they
+are, but were not updated afterwards. `SyncPlayDoc.txt` in the root folder is the design of the first
+version and describes nothing that exists today.
 
 ## At a glance
 
-- **Stack:** C++20, Win32 + Direct3D 11 (+ Direct2D/DirectWrite for text), Dear ImGui (vendored), libmpv (software render), libdatachannel (used *only* as a WebSocket impl), nlohmann-json, miniaudio.
-- **Size:** ~17,700 lines across 54 source files (tests included); ~5,550 of them in `src/main.cpp`.
-- **Transport:** host-run embedded WebSocket relay, default port **49152**, no TLS.
-- **Model:** one host + N guests. Sync, chat, reactions, the peer roster and file sharing
-  are all multi-guest; **only voice** is limited to 1:1 (server-enforced).
-- **Platform:** Windows only — everything is gated behind `if(WIN32)` and uses Win32/D3D/DWM/WIC APIs.
+- **Stack:** C++20, Qt 6.11 Quick, libmpv (LGPL build), Direct3D 11, libdatachannel (WebSocket and
+  WebRTC), OpenSSL, miniupnpc, Opus, SpeexDSP, miniaudio, nlohmann-json. yt-dlp is a separate program.
+- **Model:** one host and up to 64 guests. The host's film leads; a guest's play, pause or jump is a
+  request to the host.
+- **Ways in:** WebSocket on the local network or through a forwarded port (49152 by default), and a
+  WebRTC data channel for rooms over the internet.
+- **Compatibility:** 1.3.x and the Android app can take part with what they know, unencrypted. See
+  [05, For other implementations](05-signaling-protocol.md#for-other-implementations-android).
+- **Platform:** 64-bit Windows 10 version 1809 or later.

@@ -2,182 +2,177 @@
 
 ## What SyncPlay is
 
-A Windows desktop "watch-party" media player. The core idea: the app synchronizes
-*playback state* (position, play/pause, speed) plus chat, reactions, file transfer,
-and optional voice — the media itself is not routed through any SyncPlay
-infrastructure.
+A Windows video player that keeps a film in step for several people. One person **hosts** a room.
+The others are **guests**, and their films follow the host's. There is no server of our own: the room
+is a small server inside the host's app.
 
-Two ways to share a source:
+What crosses the wire is play state, chat, files, voice and, if a guest asks for it, the host's film.
+Everybody else plays their own copy or the same web link.
 
-1. **Local files** — every participant already has their own copy of the same
-   file; only playback state crosses the wire. Tiny bandwidth, no media servers.
-2. **Network streams** — the host opens a URL (direct `http(s)` media, HLS
-   `.m3u8`, DASH — anything libmpv/ffmpeg speaks) and shares it with the session;
-   guests are prompted, then each streams the *same source URL* directly. No file
-   transfer, and everyone stays in sync exactly as with local files.
+## The parts
 
-## The relay model
-
-```
-        Host machine                                    Guest machine(s)
- ┌──────────────────────────┐                      ┌─────────────────────────┐
- │ SignalingServer (ws://)   │◄──── WebSocket ─────►│ SignalingClient          │
- │  + SignalingClient("host")│  state / chat /      │  ("guest")               │
- │  mpv ► SW render ► D3D11   │  file chunks / voice │  mpv ► SW render ► D3D11  │
- └──────────────────────────┘  (all JSON text)      └─────────────────────────┘
+```text
+ qml/                      what you see. Talks only to the QML singletons below.
+   |
+ src/app  src/player  src/session  src/library  src/platform  src/ui      Qt
+   |          |            |
+   |        libmpv       sync/      SyncSession, SyncManager              no Qt
+   |      (Direct3D 11)    |
+   |                     network/   server, client, encryption, roads     no Qt
+   |                       |
+   +------------------- core/       small helpers                         no Qt
+                         src/voice/ microphone, echo, Opus, mixing        no Qt
 ```
 
-- The **host** starts an embedded `SignalingServer` (libdatachannel
-  `rtc::WebSocketServer`) on a TCP port (default **49152**) and *also* connects to
-  it as a normal `SignalingClient` identified as `"host"`.
-- **Guests** connect to `ws://<host-ip>:<port>` with a 6-character session **code**
-  and identify as `"guest"`.
-- The server is a pure **relay**: it groups sockets into a `Session` by code and
-  forwards messages (host → guests, guest → host, fan-out for chat/state/shares).
+- `core/`, `network/`, `sync/` and `src/voice/` are the static library `syncplay_core`. It knows
+  nothing about Qt or mpv, and the tests use it without a window.
+- `SyncSession` drives the film through the abstract `PlaybackController`
+  (`core/playback_controller.h`). In the app that is `MpvPlayer`; the tests use a pretend player.
+- QML sees `App`, `Settings`, `Player`, `Control`, `Session`, `Voice`, `Library` and `Theme`.
+  `Control` is the only way the interface plays, pauses, jumps or changes speed: it knows whether to
+  act, to tell everybody, or to ask the host.
 
-There is **no WebRTC peer connection, no STUN/TURN, and no TLS** on the default
-(and only) path. libdatachannel is linked but used *only* for its WebSocket
-client/server — see [06-findings-and-issues.md](06-findings-and-issues.md).
-
-## Host vs guest roles
+## Host and guests
 
 | | Host | Guest |
 |---|---|---|
-| Authoritative clock | ✅ source of truth | ❌ follows host |
-| Sends `state` packets | ✅ every 1.5 s playing, 5 s paused (+ on actions) | ❌ never (early-returns) |
-| Drives playback directly | ✅ | only if it *is* the host; otherwise sends **intents** |
-| Sends control `intent` | ❌ | ✅ (host executes + re-broadcasts) |
-| Sends `file` identity | ✅ | ❌ |
+| Server | runs `SignalingServer`; its own client joins it over loopback | none |
+| Film | leads. Sends `state` on every change, every 1 s while playing, every 5 s while paused | follows. Corrects its speed, or jumps |
+| Play, pause, jump, speed | acts, then tells everybody | sends an `intent`; the host carries it out if guests may control |
+| Room settings | who may control, waiting for everyone, removing people, new code | ready or not |
+| Leaving | ends the room | the others stay |
 
-A connected guest's UI buttons do **not** mutate its own mpv. They round-trip
-through the host: the guest sends an `intent`, the host applies it and broadcasts
-the resulting authoritative `state`, which the guest then applies. This is gated by
-`requestOnly()` in `src/main.cpp` (`sessionActive && !isHost && transportConnected`).
+A room has at most 64 guests. How films are kept in step is in
+[04-sync-algorithm.md](04-sync-algorithm.md).
 
-## Feature set
+## Ways into a room
 
-**Playback**
-- Local video through libmpv (MKV/MP4/MOV/AVI/WebM), GPU decode (`hwdec=auto-copy-safe`).
-- Network streams by URL (`Ctrl+U` / paste / context menu): direct media, HLS, DASH,
-  plus **page URLs (YouTube, Vimeo, Twitch) resolved with bundled yt-dlp**.
-- Streams recover themselves: ffmpeg reconnect, watchdog reload at the last good
-  position, live-edge rejoin for live sources (see 02).
-- Playlist/queue: multi-file drag-drop + multi-select, next/prev, auto-advance.
-- Resume where you left off (mpv watch-later, saved every 5 s and on quit).
-- Subtitle + audio track controls; subtitle styling (font/size/color/position/outline).
-- OpenSubtitles online search + download (user API key; moviehash + filename).
-- Video controls: brightness/contrast/saturation/gamma/hue, tone mapping, GLSL shaders.
+A guest tries every way it knows at the same time and keeps the first that lets it in
+(`SignalingClient`). After a drop it tries again, waiting 1 to 10 s in between.
 
-**Watch-party (session)**
-- Host-authoritative sync of play/pause/seek/speed with guest drift correction
-  **and RTT-based latency compensation**.
-- Auto-reconnect with backoff + state resync after a dropped connection.
-- Synced URL sessions (host shares a stream URL; guests consent-prompt then join).
-- Text chat with per-message status, sender avatars, and a "system timeline".
-- Floating **emoji reactions** relayed to everyone over the video.
-- Chunked file sharing (32 KB chunks, ≤2 GB, SHA-1, → Downloads) + combined Files view.
-- Optional 1:1 voice via the relay (miniaudio capture/playback).
-- `syncplay://` invite links (registered per-user + by installer). The linked URL is
-  untrusted, so joining is **confirmed in a dialog**, never automatic (see 05).
-  Copied as either a **LAN link** (the private address, default) or an **internet
-  link** (public address, looked up on demand, with the port opened on the router over UPnP).
-- Peer roster by nickname (join/leave announced by name) and a `buffering` indicator
-  showing when another peer's stream stalls.
-- First-run nickname prompt.
+| Road | How | Needs |
+|---|---|---|
+| `lan` | WebSocket to the host's private address | the same network, and the Windows firewall open |
+| `direct` | WebSocket to the host's public address | a port forwarded on the router, by UPnP or by hand |
+| `internet` | WebRTC data channel, arranged through public meeting servers | only the code, and two routers that allow it |
 
-**Interface & platform**
-- Dynamic UI accent sampled from the video's dominant colour (toggle in Settings).
-- "Continue watching" resume cards on the idle screen.
-- Timeline/volume glow-up, animated toast cards, micro-animations throughout.
-- Taskbar integration: playback progress, prev/play-pause/next thumb buttons, media keys.
-- Custom borderless Win32 window: rounded corners, custom title bar, app icon,
-  per-user "Open With" registration for video extensions.
-- Optional system-proxy routing (Settings → Connection), keyboard-shortcut overlay (F1).
-- Crash minidumps + optional file logging (`%APPDATA%/SyncPlay/`).
-- Startup update check against GitHub Releases.
+- A **code** alone uses the `internet` road, and rooms found on the network.
+- An **invite link** (`syncplay://join?...`) carries the private and, if there is one, the public
+  address too.
+- A **nearby room** was found by UDP broadcast (`lan_discovery`). It can be joined with the code, or by
+  a knock that the host answers.
+- `address:port CODE` can be typed into the join box as well.
 
-## Technology stack
+**The internet road.** Both sides derive a topic and a key from the code (scrypt). The host waits at
+that topic on two WebTorrent trackers and an MQTT broker, `defaultMeetingServers()` in
+`network/rendezvous.cpp`. The guest leaves an encrypted WebRTC offer there, and the host answers. Both
+learn their outside address from a STUN server (`defaultStunServers()` in `network/p2p_link.cpp`). Then
+the routers are opened from both sides and the connection is direct. There is no relay (TURN), so some
+pairs of networks cannot connect.
 
-| Concern | Choice |
+The host stays connected to the meeting servers while the room is open. A guest who came in this way
+stays connected until it leaves or loses the room, because its `P2pGuest` lives as long as the connection.
+
+**Switching it off.** With "Friends on other networks" off (`internetRooms`) neither side contacts the
+meeting servers, and the router is not asked for a port.
+
+**Encryption.** The WebRTC channel is encrypted by DTLS, and the two sides check each other's
+fingerprint through the sealed notes at the meeting place. A WebSocket between 2.x apps gets its own
+layer: a key exchange that proves both know the code (CPace), then AES-256-GCM. See
+[05, Encryption](05-signaling-protocol.md#encryption). Connections with 1.x are plain.
+
+## Working with 1.3.x and Android
+
+A 2.x host and guest still speak the 1.x protocol. A 1.x app gets play, pause, jumps, speed, shared
+links, text chat, floating emoji and files. It needs an address, so it cannot use a bare code. New
+message types go only to peers that said they are 2.x. Voice with a 1.x peer works only when exactly
+two people are in the room. Details:
+[05, For other implementations](05-signaling-protocol.md#for-other-implementations-android).
+
+## Threads
+
+| Thread | Does |
 |---|---|
-| Language | C++20 |
-| Windowing | Win32 (custom borderless chrome) |
-| GPU / present | Direct3D 11 + DXGI |
-| Text rendering | Direct2D + DirectWrite (for chat / complex scripts / emoji) |
-| Image decode | Windows Imaging Component (WIC) for PNG/ICO |
-| UI | Dear ImGui (vendored in `third_party/imgui`, Win32+DX11 backends) |
-| Media | libmpv, software render (`MPV_RENDER_API_TYPE_SW`), GPU decode via `hwdec` |
-| Networking | libdatachannel (WebSocket only), nlohmann-json |
-| HTTP client | WinHTTP (update check, OpenSubtitles, proxy detection) |
-| Router port opening | miniupnpc (UPnP, internet links only) |
-| Audio (voice) | miniaudio (header-only) |
-| Crash capture | DbgHelp `MiniDumpWriteDump` |
+| GUI thread | QML, all `src/session` models, `SyncSession::tick()`, every decision of the room |
+| Scene graph render thread | draws the window, and the film through mpv |
+| mpv | reading, decoding, sound |
+| Network threads | reading and decrypting; the server answers pings and passes voice and film data on here |
+| Disk threads | serving the host's film, shared files, chat history, posters, settings |
+| Voice | device callbacks, one worker for all sound processing, one that reopens lost devices |
+| Short-lived workers | web requests, file dialogs, folder scans |
+
+- `SyncSession` belongs to the GUI thread. Network events wait in a `TaskQueue` until `tick()` runs.
+- `tick()` is not called every frame. `Session` sets a timer for `msUntilTick()` (1 s at most) and is
+  woken when something arrives. Without a room there is no timer.
+- The GUI thread never waits for mpv, the disk or the network. mpv commands are asynchronous.
+
+## Start and end
+
+`src/app/main.cpp`, in order: crash dumps, single instance (a second start hands its files over and
+ends), Qt with Direct3D 11, settings, QML, the first frame, then the files or link from the command
+line. The window appears after its first frame is drawn.
+
+On closing, the window goes first, then the library is saved, the others in the room are told, and mpv
+ends while Qt's renderer still exists. A watchdog ends the process after 8 s if something hangs.
+
+## Dependencies
+
+| Part | Used for |
+|---|---|
+| Qt 6.11 (Core, Gui, Qml, Quick, Quick Controls, Svg, Network, Shader Tools, Image Formats) | interface, scene graph, shaders |
+| libmpv, LGPL build with `render_d3d11.h` | playing and drawing films |
+| libdatachannel | WebSocket server and client, WebRTC data channels |
+| OpenSSL | CPace, scrypt, AES-GCM, hashes |
+| miniupnpc | asking the router for a port |
+| Opus, SpeexDSP, miniaudio | voice |
+| nlohmann-json | messages in the Qt-free part |
+| yt-dlp | separate program for page links |
+
+Windows itself provides WinHTTP (web requests and meeting servers), DPAPI (secrets), the media panel
+and the taskbar.
 
 ## Build
 
-- **Toolchain:** Windows, MSVC (Visual Studio C++), CMake 3.21+, Ninja, vcpkg.
-- **vcpkg deps** (`vcpkg.json`): `libdatachannel`, `miniaudio`, `miniupnpc`, `nlohmann-json`.
-- **Not** vcpkg-managed: libmpv (external SDK at `MPV_ROOT`, default
-  `C:/packages/mpv`) and ImGui (vendored).
-- CRT forced to dynamic (`MultiThreadedDLL`). libdatachannel and miniupnpc ship as DLLs next to the exe.
-- Output: `cmake-build-release/SyncPlay.exe` (GUI subsystem, no console).
-- Post-build copies `assets/SyncPlay.png` + `.ico` next to the exe.
+The steps are in the [README](../README.md#build-from-source). What the build does:
 
-```powershell
-cmake -S . -B cmake-build-release -G Ninja `
-  -DCMAKE_BUILD_TYPE=Release `
-  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
-  -DVCPKG_TARGET_TRIPLET=x64-windows `
-  -DMPV_ROOT=C:/packages/mpv
-cmake --build cmake-build-release --target SyncPlay
-```
+- The version stands in one place, `project(SyncPlay VERSION ...)` in `CMakeLists.txt`.
+- `syncplay_core` and the app are built separately. The QML files are compiled into the exe as the
+  module `SyncPlay`, and the shaders are compiled to HLSL during the build.
+- `MPV_ROOT` points to the libmpv SDK. `libmpv-2.dll` is copied beside the exe.
+- `SYNCPLAY_BUILD_TESTS` adds the tests. `SYNCPLAY_UI_DEMO` builds the interface with made-up content
+  from `tests/ui_demo` instead of the real services, for work on the looks.
 
-Linked Windows system libs: `d3d11 dxgi d2d1 dwrite comdlg32 ole32 shell32 user32
-gdi32 iphlpapi dwmapi windowscodecs dbghelp winhttp`.
+Useful environment variables:
 
-## Project layout
+| Variable | Effect |
+|---|---|
+| `SYNCPLAY_TEST=1` | loopback only, no router, no meeting servers, window off screen, no sound, data in a temporary folder |
+| `SYNCPLAY_DATA_DIR` | another data folder |
+| `SYNCPLAY_SHOT=file.png` | saves a picture of the window and quits; `SYNCPLAY_SHOT_MS` sets the delay |
+| `SYNCPLAY_TIMING=1` | prints how long each step of the start took |
 
-```
-assets/       app icon + runtime image assets
-core/         helpers: clock, controller iface, sha1, base64, logging, task queue,
-              utf, json, crash_dump, update_check, net_proxy, public_ip, port_mapping
-media/        libmpv helpers + OpenSubtitles client
-network/      signaling server + client + relay voice
-packaging/    Inno Setup script + build_installer.ps1
-platform/     Win32 window chrome, D3D11 device, input, file dialog, taskbar
-render/       software render thread + D3D texture upload + blur/accent sampling
-scripts/      register_file_associations.ps1
-src/          main.cpp — entry point + entire per-frame loop
-sync/         session orchestration + drift-correction algorithm
-tests/        session + protocol tests (ctest, loopback only)
-third_party/  vendored ImGui + mpv dev package
-ui/           AppState + config persistence + extracted panels + widget helpers
-.github/      release CI workflow
-```
+In test runs `--ui=...` puts the window into a given state (`qml/screens/TestDriver.qml`).
 
-## Configuration & data locations
+## Data folder
 
-- Config JSON: `%APPDATA%/SyncPlay/config.json` (settings, recent-media list,
-  proxy toggle, accent, etc.)
-- ImGui layout: `%APPDATA%/SyncPlay/imgui.ini`
-- Watch-later (resume) positions: `%APPDATA%/SyncPlay/watch_later/`
-- Log (opt-in): `%APPDATA%/SyncPlay/syncplay.log`
-- Crash dumps: `%APPDATA%/SyncPlay/crash-YYYYMMDD-HHMMSS.dmp`
-- Incoming shared files: `%TEMP%/SyncPlay-incoming` until accepted, then the user's **Downloads** folder (`FOLDERID_Downloads`).
-- Registrations under `HKCU\Software\Classes` (per-user, no admin):
-  - "Open With" ProgId `SyncPlay.Video` for `.mp4/.mkv/.mov/.avi/.webm`.
-  - `syncplay://` URL protocol for invite links.
+`%APPDATA%\SyncPlay2`
 
-## Versioning & releases
+| Name | Content |
+|---|---|
+| `settings.json` | only what differs from the defaults; `settings.backup.json` is the last good copy |
+| `library.json`, `posters\`, `backdrops\` | "Keep watching" |
+| `film-delays.json` | sound and subtitle delay of single films, under a fingerprint of the path |
+| `chat\` | one file per room, readable text; `chat\pictures` for pictures, 300 MB at most |
+| `subtitles\` | downloads from OpenSubtitles, deleted after 60 days |
+| `shader-cache\` | compiled shaders of mpv |
+| `room.dat` | the open room, encrypted, to reopen it within 10 minutes |
+| `outbox\` | pasted pictures on their way, kept for 2 days |
+| `update\`, `tools\` | downloaded installer; place for a newer `yt-dlp.exe` |
+| `syncplay.log`, `crash-*.dmp` | log if switched on; the newest five crash files |
 
-The app version lives in **one place** — `project(SyncPlay VERSION x.y.z)` in
-`CMakeLists.txt`. It is passed to the app as the `SYNCPLAY_VERSION` compile
-definition (About tab, update check) and parsed by `packaging/build_installer.ps1`.
-The GitHub Actions workflow (`.github/workflows/release.yml`) builds and attaches
-the Inno Setup installer to a Release when a `v*` tag is pushed.
+Qt keeps its cache in `%LOCALAPPDATA%\SyncPlay2\cache`. Files from friends wait in
+`%TEMP%\SyncPlay-incoming` until they are accepted, then go to Downloads. Pictures of the film go to
+`Pictures\SyncPlay`.
 
-## License
-
-Proprietary — see `LICENSE`. Copyright © Amirsalar Saberi rad, all rights reserved.
-Bundled third-party components (libmpv, Dear ImGui, libdatachannel, nlohmann-json,
-miniaudio, …) retain their own licenses.
+At its first start 2.0 reads `%APPDATA%\SyncPlay\config.json` of 1.x and takes over the name, volume,
+subtitle look, room settings, OpenSubtitles key and recent films. It never writes there.

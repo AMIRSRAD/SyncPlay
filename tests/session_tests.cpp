@@ -1,29 +1,36 @@
 // End-to-end checks for the relay and session layer, over loopback only.
-// Usage: session_tests <case>. Each case uses its own port so they can run in
-// parallel; exit code 0 = pass. Ports sit below 49152 on purpose: Windows reserves
-// random blocks of the dynamic range above it.
+// Usage: session_tests            every case, each in its own process, several at a time
+//        session_tests <case>...  those cases here, with all their output
+// Exit code 0 = pass. Ports are random free ones below 49152 on purpose: Windows
+// reserves random blocks of the dynamic range above it.
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <winioctl.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <rtc/rtc.hpp>
 
+#include "core/logging.h"
 #include "core/port_mapping.h"
+#include "core/string_utils.h"
 #include "core/utf.h"
-#include "network/voice_queue.h"
 #include "sync/sync_session.h"
-#include "ui/app_state.h"
+
 
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
@@ -48,13 +55,40 @@ struct FakePlayer : PlaybackController {
     double speed() const override { return sp; }
 };
 
+// A random free port for each number used below, the same one for the whole process.
+static int port(int key) {
+    static std::map<int, int> ports;
+    int& found = ports[key];
+    static std::mt19937 rng{std::random_device{}()};
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    while (!found) {
+        const int candidate = std::uniform_int_distribution<int>(20000, 48000)(rng);
+        const SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<u_short>(candidate));
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0)
+            found = candidate;
+        closesocket(s);
+    }
+    return found;
+}
+
 using Sessions = std::vector<SyncSession*>;
+static double g_longestTick = 0; // ms; tick() runs on the GUI thread
+
 static bool pump(const Sessions& all, std::chrono::milliseconds max,
                  const std::function<bool()>& until = {}) {
     const auto end = std::chrono::steady_clock::now() + max;
     while (std::chrono::steady_clock::now() < end) {
-        for (auto* s : all)
+        for (auto* s : all) {
+            const auto before = std::chrono::steady_clock::now();
             s->tick();
+            g_longestTick = std::max(g_longestTick, std::chrono::duration<double, std::milli>(
+                                                        std::chrono::steady_clock::now() - before).count());
+        }
         if (until && until())
             return true;
         std::this_thread::sleep_for(3ms);
@@ -94,8 +128,8 @@ static std::string joinMsg(const std::string& role, const std::string& code, con
 static void malformed() {
     FakePlayer p;
     SyncSession h(&p);
-    host(h, 28211);
-    auto ws = rawPeer({&h}, 28211);
+    host(h, port(28211));
+    auto ws = rawPeer({&h}, port(28211));
     for (const char* m : {"{\"type\":1}", "[]", "nope", "{\"type\":\"join\",\"code\":5}", "{\"type\":\"chat\"}"})
         ws->send(std::string(m));
     ws->send(joinMsg("guest", h.sessionCode(), std::string(63, 'a') + "\xD8\xB9"));
@@ -106,11 +140,11 @@ static void malformed() {
 static void spoof() {
     FakePlayer a, b;
     SyncSession h(&a), g(&b);
-    host(h, 28212);
+    host(h, port(28212));
     a.playing = true;
     a.t = b.t = 1000;
-    join(h, g, 28212, h.sessionCode());
-    auto ws = rawPeer({&h, &g}, 28212);
+    join(h, g, port(28212), h.sessionCode());
+    auto ws = rawPeer({&h, &g}, port(28212));
     ws->send(joinMsg("guest", h.sessionCode(), "X"));
     ws->send(std::string("{\"type\":\"state\",\"timestamp\":5,\"playing\":false,\"speed\":1,\"seq\":9000000000000}"));
     pump({&h, &g}, 700ms);
@@ -123,8 +157,8 @@ static void spoof() {
 static void takeover() {
     FakePlayer a;
     SyncSession h(&a);
-    host(h, 28213);
-    auto ws = rawPeer({&h}, 28213);
+    host(h, port(28213));
+    auto ws = rawPeer({&h}, port(28213));
     bool refused = false;
     ws->onMessage({}, [&](rtc::string s) { if (s.find("not_host") != std::string::npos) refused = true; });
     ws->send(joinMsg("host", h.sessionCode(), "Evil"));
@@ -136,7 +170,7 @@ static void takeover() {
 // The host's own link drops with nobody else connected, then reconnects.
 static void host_blip() {
     SignalingServer server;
-    CHECK(server.start(28214));
+    CHECK(server.start(port(28214)));
     const std::string code = server.createSession();
     for (int i = 0; i < 2; ++i) {
         SignalingClient c;
@@ -144,7 +178,7 @@ static void host_blip() {
         c.setPeerUpdateCallback([&](bool hostOn, int, const std::vector<std::string>&, const std::string&) { online = hostOn; });
         c.setJoinErrorCallback([&](const std::string&) { refused = true; });
         c.setHostKey(server.hostKey(code));
-        c.connectToServer(url(28214));
+        c.connectToServer(url(port(28214)));
         c.joinSession(code, "host", "relay");
         for (int n = 0; n < 600 && !online && !refused; ++n) {
             server.pumpEvents();
@@ -163,7 +197,7 @@ static void host_blip() {
 // Chat sent while offline is delivered on reconnect; reactions and live voice are not.
 static void offline_queue() {
     SignalingServer server;
-    CHECK(server.start(28221));
+    CHECK(server.start(port(28221)));
     const std::string code = server.createSession();
     SignalingClient a, b;
     int guests = 0, chats = 0, reactions = 0, frames = 0;
@@ -180,10 +214,10 @@ static void offline_queue() {
         }
     };
     a.setHostKey(server.hostKey(code));
-    a.connectToServer(url(28221));
+    a.connectToServer(url(port(28221)));
     a.joinSession(code, "host", "relay");
     run(3000, [&] { return a.isJoined(); });
-    b.connectToServer(url(28221));
+    b.connectToServer(url(port(28221)));
     b.joinSession(code, "guest", "relay");
     b.sendRelayReaction("x");
     b.sendRelayVoiceFrame({1, 2, 3});
@@ -203,8 +237,8 @@ static void host_restart() {
     {
         FakePlayer a;
         SyncSession h(&a);
-        host(h, 28215, "movie");
-        join(h, g, 28215, "movie");
+        host(h, port(28215), "movie");
+        join(h, g, port(28215), "movie");
         a.playing = true;
         for (int i = 0; i < 200; ++i) {
             a.t = 100 + i;
@@ -218,7 +252,7 @@ static void host_restart() {
     a.playing = true;
     a.t = 3000;
     SyncSession h(&a);
-    host(h, 28215, "movie");
+    host(h, port(28215), "movie");
     CHECK(pump({&h, &g}, 15s, [&] { return b.t > 2990; }));
 }
 
@@ -228,8 +262,8 @@ static void host_new_code() {
     {
         FakePlayer a;
         SyncSession h(&a);
-        host(h, 28230);
-        join(h, g, 28230, h.sessionCode());
+        host(h, port(28230));
+        join(h, g, port(28230), h.sessionCode());
         CHECK(g.hostOnline());
         h.disconnectSession();
         pump({&h, &g}, 300ms);
@@ -237,7 +271,7 @@ static void host_new_code() {
     }
     FakePlayer a;
     SyncSession h(&a);
-    host(h, 28230);
+    host(h, port(28230));
     CHECK(pump({&h, &g}, 15s, [&] { return !g.sessionActive(); }));
     CHECK(g.hintText().find("new session") != std::string::npos);
 }
@@ -245,27 +279,27 @@ static void host_new_code() {
 static void wrong_code() {
     FakePlayer a, b;
     SyncSession h(&a), g(&b);
-    host(h, 28216);
+    host(h, port(28216));
     std::string toast;
     g.setActionCallback([&](const std::string& m) { toast = m; });
-    g.joinSession(url(28216), "WRNG22");
+    g.joinSession(url(port(28216)), "WRNG22");
     CHECK(pump({&h, &g}, 3s, [&] { return !g.sessionActive(); }));
     CHECK(g.hintText().find("No session with that code") == 0);
     CHECK(!toast.empty());
-    join(h, g, 28216, h.sessionCode()); // and the right code still works after
+    join(h, g, port(28216), h.sessionCode()); // and the right code still works after
     CHECK(g.hostOnline() && g.hintText().empty());
 }
 
 static void leave_host() {
     FakePlayer a, b;
     SyncSession h(&a), other(&b);
-    host(h, 28217);
-    host(other, 28218);
-    h.joinSession(url(28218), other.sessionCode());
+    host(h, port(28217));
+    host(other, port(28218));
+    h.joinSession(url(port(28218)), other.sessionCode());
     CHECK(pump({&h, &other}, 3s, [&] { return h.hostOnline(); }));
     CHECK(!h.isHost());
     auto ws = std::make_shared<rtc::WebSocket>();
-    ws->open(url(28217));
+    ws->open(url(port(28217)));
     pump({&h, &other}, 1500ms, [&] { return ws->isOpen(); });
     CHECK(!ws->isOpen());
     h.startHostSession(); // hosting again on the same port must work
@@ -287,15 +321,15 @@ static void share() {
 
     FakePlayer a, b;
     SyncSession h(&a), g(&b);
-    host(h, 28219);
-    join(h, g, 28219, h.sessionCode());
+    host(h, port(28219));
+    join(h, g, port(28219), h.sessionCode());
     std::string saved;
     int failed = 0;
     int64_t got = 0;
     {
         FakePlayer c;
         SyncSession alone(&c);
-        host(alone, 28228);
+        host(alone, port(28228));
         CHECK(!alone.sendSharedFile(name)); // nobody to receive it
     }
     g.setShareProgressCallback([&](const std::string&, const std::string&, const std::string&, const std::string& path,
@@ -314,6 +348,7 @@ static void share() {
     CHECK(offers().size() == 1 && offers()[0].name == name);
     CHECK(!fs::exists("test-downloads") || fs::is_empty("test-downloads"));
     g.acceptShare(offers()[0].id);
+    CHECK(pump({&h, &g}, 3s, [&] { return !saved.empty(); })); // moved by another thread
     CHECK(PathFromUtf8(saved).filename() == PathFromUtf8(name));
     CHECK(slurp(PathFromUtf8(saved)) == body);
 
@@ -367,8 +402,8 @@ static void slow_guest() {
     { std::ofstream f("big.bin", std::ios::binary); f << std::string(kSize, 'x'); }
     FakePlayer a, b;
     SyncSession h(&a), g(&b);
-    host(h, 28220);
-    SOCKET s = stalledGuest(28220, h.sessionCode(), [&] { pump({&h}, 500ms); });
+    host(h, port(28220));
+    SOCKET s = stalledGuest(port(28220), h.sessionCode(), [&] { pump({&h}, 500ms); });
     CHECK(pump({&h}, 3s, [&] { return h.guestCount() == 1; }));
     int64_t sent = 0;
     h.setShareProgressCallback([&](const std::string&, const std::string&, const std::string&, const std::string&,
@@ -384,9 +419,9 @@ static void slow_guest() {
 static void guess_limit() {
     FakePlayer a, b;
     SyncSession h(&a), g(&b);
-    host(h, 28222);
-    join(h, g, 28222, h.sessionCode());
-    auto ws = rawPeer({&h, &g}, 28222);
+    host(h, port(28222));
+    join(h, g, port(28222), h.sessionCode());
+    auto ws = rawPeer({&h, &g}, port(28222));
     int unknown = 0, blocked = 0;
     ws->onMessage({}, [&](rtc::string s) {
         if (s.find("unknown_code") != std::string::npos) ++unknown;
@@ -396,7 +431,7 @@ static void guess_limit() {
         ws->send(joinMsg("guest", "BAD" + std::to_string(i), "X"));
     CHECK(pump({&h, &g}, 3s, [&] { return unknown == 10; }));
     // Blocked now, even with the right code and from a new connection.
-    auto again = rawPeer({&h, &g}, 28222);
+    auto again = rawPeer({&h, &g}, port(28222));
     again->onMessage({}, [&](rtc::string s) { if (s.find("too_many_attempts") != std::string::npos) ++blocked; });
     again->send(joinMsg("guest", h.sessionCode(), "X"));
     CHECK(pump({&h, &g}, 3s, [&] { return blocked == 1; }));
@@ -407,16 +442,41 @@ static void guess_limit() {
     CHECK(g.sessionActive() && g.hostOnline() && h.signalingState() == "Connected");
 }
 
+// "Let me in without a code" must not be a way to try codes.
+static void knock_guess() {
+    FakePlayer a;
+    SyncSession h(&a);
+    host(h, port(28232));
+    auto ws = rawPeer({&h}, port(28232));
+    int unknown = 0, waiting = 0, blocked = 0;
+    ws->onMessage({}, [&](rtc::string s) {
+        unknown += s.find("unknown_code") != std::string::npos;
+        waiting += s.find("waiting") != std::string::npos || s.find("declined") != std::string::npos;
+        blocked += s.find("too_many_attempts") != std::string::npos;
+    });
+    const auto knock = [](const std::string& code) {
+        std::string m = joinMsg("guest", code, "X");
+        m.pop_back();
+        return m + ",\"knock\":true}";
+    };
+    for (int i = 0; i < 10; ++i)
+        ws->send(knock("BAD" + std::to_string(i)));
+    CHECK(pump({&h}, 3s, [&] { return unknown == 10; }));
+    ws->send(knock(h.sessionCode()));
+    CHECK(pump({&h}, 3s, [&] { return blocked == 1; }));
+    CHECK(waiting == 0 && h.guestCount() == 0);
+}
+
 static void busy_port() {
     FakePlayer a, b, c;
     SyncSession h1(&a), h2(&b), g(&c);
-    host(h1, 28223);
+    host(h1, port(28223));
     std::string toast;
     h2.setActionCallback([&](const std::string& m) { toast = m; });
-    host(h2, 28223); // same port: must move, not silently share it
-    CHECK(h1.hostPort() == 28223);
-    CHECK(h2.hostPort() != 0 && h2.hostPort() != 28223);
-    CHECK(toast.find("28223 is unavailable") != std::string::npos);
+    host(h2, port(28223)); // same port: must move, not silently share it
+    CHECK(h1.hostPort() == port(28223));
+    CHECK(h2.hostPort() != 0 && h2.hostPort() != port(28223));
+    CHECK(toast.find(std::to_string(port(28223)) + " is unavailable") != std::string::npos);
     CHECK(h2.serverUrl().ends_with(":" + std::to_string(h2.hostPort())));
     g.setNickname("G");
     g.joinSession(h2.serverUrl(), h2.sessionCode());
@@ -438,7 +498,7 @@ struct FakeRouter {
         server = socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
-        addr.sin_port = htons(28290);
+        addr.sin_port = htons(static_cast<u_short>(port(28290)));
         inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
         CHECK(bind(server, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
         listen(server, 8);
@@ -566,11 +626,11 @@ static void port_mapping() {
 static void dead_guests() {
     FakePlayer a;
     SyncSession h(&a);
-    host(h, 28224);
+    host(h, port(28224));
     a.playing = true;
     std::vector<std::shared_ptr<rtc::WebSocket>> guests;
     for (int i = 0; i < 6; ++i) {
-        guests.push_back(rawPeer({&h}, 28224));
+        guests.push_back(rawPeer({&h}, port(28224)));
         guests.back()->send(joinMsg("guest", h.sessionCode(), "G" + std::to_string(i)));
     }
     CHECK(pump({&h}, 3s, [&] { return h.guestCount() == 6; }));
@@ -603,8 +663,8 @@ static void bad_url() {
     // Leaving on purpose is not an error.
     FakePlayer b;
     SyncSession h(&b);
-    host(h, 28229);
-    join(h, g, 28229, h.sessionCode());
+    host(h, port(28229));
+    join(h, g, port(28229), h.sessionCode());
     toast.clear();
     g.disconnectSession();
     pump({&h, &g}, 200ms);
@@ -615,13 +675,13 @@ static void bad_url() {
 static void password_case() {
     FakePlayer a, b;
     SyncSession h(&a), g(&b);
-    host(h, 28225, "Movie Night");
-    join(h, g, 28225, "MOVIE NIGHT");
+    host(h, port(28225), "Movie Night");
+    join(h, g, port(28225), "MOVIE NIGHT");
     CHECK(g.hostOnline() && h.guestCount() == 1);
     g.disconnectSession();
     std::string lower = h.sessionCode();
     for (char& c : lower) c = static_cast<char>(std::tolower(c));
-    join(h, g, 28225, lower);
+    join(h, g, port(28225), lower);
     CHECK(g.hostOnline());
 }
 
@@ -629,8 +689,8 @@ static void password_case() {
 static void url_offers() {
     FakePlayer a, b, c;
     SyncSession h(&a), g1(&b), g2(&c);
-    host(h, 28226);
-    join(h, g1, 28226, h.sessionCode());
+    host(h, port(28226));
+    join(h, g1, port(28226), h.sessionCode());
     int o1 = 0, o2 = 0;
     g1.setOpenUrlCallback([&](const std::string&) { ++o1; });
     g2.setOpenUrlCallback([&](const std::string&) { ++o2; });
@@ -638,7 +698,7 @@ static void url_offers() {
     h.shareOpenUrl("https://x/v.mp4");
     CHECK(pump({&h, &g1}, 3s, [&] { return o1 == 1; }));
     g2.setNickname("G2");
-    g2.joinSession(url(28226), h.sessionCode());
+    g2.joinSession(url(port(28226)), h.sessionCode());
     CHECK(pump({&h, &g1, &g2}, 3s, [&] { return o2 == 1; }));
     pump({&h, &g1, &g2}, 300ms);
     CHECK(o1 == 1);
@@ -650,46 +710,35 @@ static void url_offers() {
     g2.disconnectSession();
     h.startHostSession(); // not host(): that would load a local file instead
     CHECK(pump({&h}, 3s, [&] { return h.signalingState() == "Connected"; }));
-    join(h, g1, 28226, h.sessionCode());
+    join(h, g1, port(28226), h.sessionCode());
     CHECK(pump({&h, &g1}, 3s, [&] { return o1 == 3; }));
     pump({&h, &g1}, 200ms);
     CHECK(o1 == 3);
 }
 
-static void voice_delay() {
-    VoiceQueue q;
-    q.setLimits(800, 2400); // 80 / 250 ms at 10 bytes per ms
-    uint8_t out[4000];
-    for (int i = 0; i < 24; ++i)
-        q.push(std::vector<uint8_t>(100, static_cast<uint8_t>(i)));
-    CHECK(q.bytes() == 2400);
-    CHECK(q.pop(out, 150) == 150 && out[0] == 0 && out[149] == 1);
-    // A burst after a stall: old audio goes, the newest stays.
-    for (int i = 24; i < 60; ++i)
-        q.push(std::vector<uint8_t>(100, static_cast<uint8_t>(i)));
-    CHECK(q.bytes() <= 2400 && q.bytes() >= 800);
-    const size_t n = q.pop(out, sizeof(out));
-    CHECK(out[n - 1] == 59 && q.bytes() == 0 && q.pop(out, 10) == 0);
-    q.push(std::vector<uint8_t>(101, 7)); // odd sizes never split a sample
-    CHECK(q.bytes() == 100);
-    q.push(std::vector<uint8_t>(1, 7));
-    CHECK(q.bytes() == 100);
-    q.push(std::vector<uint8_t>(9999, 7));
-    CHECK(q.bytes() % 2 == 0 && q.bytes() <= 2400);
+// 1.x may be installed next to us: its folder is not ours to write to.
+static void own_folder() {
+    CHECK(SyncPlayLog::LogFilePath().parent_path() == fs::temp_directory_path() / "SyncPlay2-test");
+    _putenv_s("SYNCPLAY_DATA_DIR", Utf8FromPath(fs::absolute("data")).c_str());
+    CHECK(SyncPlayLog::LogFilePath() == fs::absolute("data") / "syncplay.log" && fs::exists("data"));
+    SyncPlayLog::SetEnabled(true);
+    LogInfo("test") << "hello" << std::endl;
+    SyncPlayLog::SetEnabled(false);
+    CHECK(slurp("data/syncplay.log").find("hello") != std::string::npos);
 }
 
 // A fast guest shares a big file while another guest is stuck: the host must ask
 // the sender to wait instead of holding the file in memory.
 static void share_flow() {
     SignalingServer server;
-    CHECK(server.start(28227));
+    CHECK(server.start(port(28227)));
     const std::string code = server.createSession();
     SignalingClient sender;
     int guests = 0, sent = 0;
     size_t worst = 0;
     bool wasPaused = false, sharing = false;
     sender.setPeerUpdateCallback([&](bool, int n, const std::vector<std::string>&, const std::string&) { guests = n; });
-    sender.connectToServer(url(28227));
+    sender.connectToServer(url(port(28227)));
     sender.joinSession(code, "guest", "relay");
     const std::vector<uint8_t> chunk(32 * 1024, 'x');
     constexpr int kChunks = 1900; // ~80 MB on the wire
@@ -707,7 +756,7 @@ static void share_flow() {
         }
     };
     const auto never = [] { return false; };
-    SOCKET slow = stalledGuest(28227, code, [&] { step(500ms, never); });
+    SOCKET slow = stalledGuest(port(28227), code, [&] { step(500ms, never); });
     step(3s, [&] { return guests == 2; });
     CHECK(guests == 2);
     sharing = true;
@@ -728,10 +777,10 @@ static void share_flow() {
 static void pause_repeat() {
     FakePlayer a, missed, off, starved;
     SyncSession h(&a), g1(&missed), g2(&off), g3(&starved);
-    host(h, 28231);
+    host(h, port(28231));
     a.t = 100;
     for (auto* g : {&g1, &g2, &g3})
-        join(h, *g, 28231, h.sessionCode());
+        join(h, *g, port(28231), h.sessionCode());
     const Sessions all{&h, &g1, &g2, &g3};
     h.notifyLocalAction();
     CHECK(pump(all, 3s, [&] { return missed.t == 100 && off.t == 100 && starved.t == 100; }));
@@ -754,54 +803,147 @@ static void pause_repeat() {
     CHECK(missed.t == 100);
 }
 
-static void config() {
-    const fs::path base = fs::absolute("cfg");
-    fs::remove_all(base);
-    fs::create_directories(base);
-    _wputenv_s(L"APPDATA", base.c_str());
-    AppState a;
-    strcpy_s(a.nickname, "Amir");
-    a.recentMedia.push_back({"x", 1, 2, 3, "bad\xD8"});
-    save_config(a, 50, 1);
-    AppState b;
-    float volume = 0;
-    load_config(b, &volume);
-    CHECK(std::string(b.nickname) == "Amir" && volume == 50 && b.recentMedia.size() == 1);
-    CHECK(!fs::exists(config_path().parent_path() / "config.json.tmp"));
+#include "session_cases_v2.h"
+#include "session_attacks.h"
 
-    std::ofstream(config_path()) << "{\"signalingPort\":\"oops\",\"nickname\":7,\"voiceEnabled\":true}";
-    AppState c;
-    load_config(c);
-    CHECK(c.signalingPort == 49152);
-    CHECK(c.voiceEnabled && c.nickname[0] == '\0');
+using Case = std::pair<const char*, void (*)()>;
+static const Case kCases[] = {
+    // the longest first, so that they do not end alone
+    {"attack_join_flood", attack_join_flood},
+    {"attack_share_memory", attack_share_memory},
+    {"attack_one_silent", attack_one_silent},
+    {"attack_nested_chat", attack_nested_chat},
+    {"attack_nested_hello", attack_nested_hello},
+    {"attack_removed_returns", attack_removed_returns},
+    {"attack_removed_1x", attack_removed_1x},
+    {"attack_away_takeover", attack_away_takeover},
+    {"attack_foreign_share", attack_foreign_share},
+    {"attack_idle_slots", attack_idle_slots},
+    {"attack_big_chat", attack_big_chat},
+    {"attack_share_slots", attack_share_slots},
+    {"attack_plain_clock", attack_plain_clock},
+    {"attack_parallel_guess", attack_parallel_guess},
+    {"attack_innocent_out", attack_innocent_out},
+    {"malformed", malformed}, {"spoof", spoof}, {"takeover", takeover}, {"host_blip", host_blip},
+    {"offline_queue", offline_queue}, {"host_restart", host_restart}, {"wrong_code", wrong_code},
+    {"host_new_code", host_new_code}, {"leave_host", leave_host}, {"share", share},
+    {"slow_guest", slow_guest}, {"guess_limit", guess_limit}, {"knock_guess", knock_guess}, {"busy_port", busy_port},
+    {"port_mapping", port_mapping}, {"dead_guests", dead_guests}, {"bad_url", bad_url},
+    {"password_case", password_case}, {"url_offers", url_offers},
+    {"share_flow", share_flow}, {"pause_repeat", pause_repeat},
+    // 2.0
+    {"people", people}, {"who_did_it", who_did_it}, {"old_host", old_host}, {"old_guest", old_guest}, {"knocks", knocks},
+    {"code_only", code_only}, {"host_closes", host_closes}, {"join_text", join_text}, {"steady_lan", steady_lan},
+    {"steady_net", steady_net}, {"steady_bad", steady_bad}, {"own_folder", own_folder}, {"countdown", countdown},
+    {"wait_for_all", wait_for_all}, {"wait_limit", wait_limit}, {"host_film", host_film},
+    {"eight_guests", eight_guests}, {"big_share", big_share}, {"half_open", half_open}, {"comes_back", comes_back},
+    {"fuzz", fuzz}, {"storm", storm},
+};
 
-    const fs::path odd = base / L"\u0639\u0644\u06CC \u65E5\u672C";
-    _wputenv_s(L"APPDATA", odd.c_str());
-    save_config(a, 50, 1);
-    CHECK(fs::exists(odd / "SyncPlay" / "config.json"));
+// Runs every case in a process and folder of its own, a few at a time.
+static int runAll() {
+    struct Running {
+        const char* name;
+        PROCESS_INFORMATION process;
+        fs::path log;
+        std::chrono::steady_clock::time_point start;
+    };
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const fs::path base = fs::current_path() / ("session-tests-" + std::to_string(GetCurrentProcessId()));
+    // Children never outlive this process, whatever ends it.
+    const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+
+    const auto started = std::chrono::steady_clock::now();
+    std::vector<Running> running;
+    size_t next = 0;
+    int failed = 0;
+    const size_t atOnce = std::max(4u, std::thread::hardware_concurrency() / 2);
+    while (next < std::size(kCases) || !running.empty()) {
+        while (next < std::size(kCases) && running.size() < atOnce) {
+            const char* name = kCases[next++].first;
+            const fs::path dir = base / name;
+            fs::create_directories(dir);
+            Running r{name, {}, dir / "log.txt", std::chrono::steady_clock::now()};
+            SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+            const HANDLE log = CreateFileW(r.log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit,
+                                           CREATE_ALWAYS, 0, nullptr);
+            STARTUPINFOW startup{sizeof(startup)};
+            startup.dwFlags = STARTF_USESTDHANDLES;
+            startup.hStdOutput = startup.hStdError = log;
+            std::wstring command = L"\"" + std::wstring(exe) + L"\" " + WideFromUtf8(name);
+            if (CreateProcessW(exe, command.data(), nullptr, nullptr, TRUE,
+                               CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, dir.c_str(), &startup, &r.process)) {
+                AssignProcessToJobObject(job, r.process.hProcess);
+                ResumeThread(r.process.hThread);
+                running.push_back(r);
+            } else {
+                std::printf("FAIL  %s: could not start\n", name);
+                ++failed;
+            }
+            CloseHandle(log);
+        }
+        std::this_thread::sleep_for(20ms);
+        std::erase_if(running, [&](const Running& r) {
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - r.start).count();
+            DWORD code = STILL_ACTIVE;
+            GetExitCodeProcess(r.process.hProcess, &code);
+            if (code == STILL_ACTIVE && seconds < 60)
+                return false;
+            if (code == STILL_ACTIVE)
+                TerminateProcess(r.process.hProcess, 1);
+            CloseHandle(r.process.hThread);
+            CloseHandle(r.process.hProcess);
+            std::printf("%s  %-18s %5.1f s%s\n", code == 0 ? "ok  " : "FAIL", r.name, seconds,
+                        code == STILL_ACTIVE ? "  (took too long)" : code > 1 ? "  (crashed)" : "");
+            if (code != 0) {
+                ++failed;
+                std::ifstream log(r.log);
+                std::string line;
+                while (std::getline(log, line))
+                    std::printf("        %s\n", line.c_str());
+            }
+            return true;
+        });
+    }
+    std::error_code ec;
+    if (failed == 0 || GetEnvironmentVariableW(L"SYNCPLAY_TEST_LOG", nullptr, 0) == 0)
+        fs::remove_all(base, ec);
+    std::printf("%d of %zu failed, %.0f s\n", failed, std::size(kCases),
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+    return failed;
 }
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    const std::pair<const char*, void (*)()> cases[] = {
-        {"malformed", malformed}, {"spoof", spoof}, {"takeover", takeover},
-        {"host_blip", host_blip}, {"offline_queue", offline_queue}, {"host_restart", host_restart}, {"wrong_code", wrong_code}, {"host_new_code", host_new_code},
-        {"leave_host", leave_host}, {"share", share}, {"slow_guest", slow_guest}, {"config", config},
-        {"guess_limit", guess_limit}, {"busy_port", busy_port}, {"port_mapping", port_mapping},
-        {"dead_guests", dead_guests}, {"bad_url", bad_url}, {"password_case", password_case}, {"url_offers", url_offers},
-        {"voice_delay", voice_delay}, {"share_flow", share_flow},
-        {"pause_repeat", pause_repeat}};
-    bool ran = false;
-    for (const auto& [name, fn] : cases) {
-        if (argc > 1 && std::string(argv[1]) == name) {
-            ran = true;
-            try {
-                fn();
-            } catch (const std::exception& e) {
-                std::printf("FAIL  exception: %s\n", e.what());
-                ++g_failed;
-            }
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); // never a dialog
+    _putenv_s("SYNCPLAY_TEST", "1"); // before anything reads it
+    _putenv_s("SYNCPLAY_DATA_DIR", "");
+    _putenv_s("SYNCPLAY_TEST_ROUTER", ("http://127.0.0.1:" + std::to_string(port(28290)) + "/desc.xml").c_str());
+    if (argc < 2)
+        return runAll() ? 1 : 0;
+    if (GetEnvironmentVariableW(L"SYNCPLAY_TEST_LOG", nullptr, 0) > 0 && // to look into one case
+        std::string(argv[1]) != "own_folder") {
+        _putenv_s("SYNCPLAY_DATA_DIR", Utf8FromPath(fs::current_path()).c_str());
+        SyncPlayLog::SetEnabled(true);
+    }
+    for (int i = 1; i < argc; ++i) {
+        const auto found = std::find_if(std::begin(kCases), std::end(kCases),
+                                        [&](const Case& c) { return std::string(c.first) == argv[i]; });
+        if (found == std::end(kCases)) {
+            std::printf("FAIL  no case called %s\n", argv[i]);
+            ++g_failed;
+            continue;
+        }
+        try {
+            found->second();
+        } catch (const std::exception& e) {
+            std::printf("FAIL  exception: %s\n", e.what());
+            ++g_failed;
         }
     }
-    std::_Exit(ran && g_failed == 0 ? 0 : 1);
+    std::_Exit(g_failed == 0 ? 0 : 1);
 }

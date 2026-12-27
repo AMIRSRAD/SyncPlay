@@ -1,0 +1,8 @@
+{"nickname":"Amir","volume":64,"speed":1.5,"accentColor":[0.9,0.2,0.4],"dynamicAccent":false,"videoToneMapping":7,"videoToneMappingParam":0.3,"sessionPassword":"pw","signalingPort":0,
+"allowGuestControl":false,"useSystemProxy":true,"subtitleFontSize":44,"subtitleColor":[1,0.8,0],"subtitleBold":true,
+"subtitlePos":80,"subtitleBorderSize":3,"openSubsApiKey":"abc","openSubsLangs":"fa,en","voiceVolume":50,
+"videoBrightness":40,"videoSaturation":-20,"videoTargetPeak":900,"videoShaders":["C:/x.glsl"],"subtitleOpacity":0.2,
+"subtitleMarginX":50,"subtitleAlignX":0,"recentMedia":[
+  {"path":"D:\\Films\\Night.mkv","position":1200,"duration":5400,"lastWatched":1766000000,"title":""},
+  {"path":"https://me:secret@example.com/a/clip.mp4?x=1","position":50,"duration":100,"lastWatched":1766000500,"title":"Clip"},
+  {"path":"syncplay-file://7","position":5,"duration":10}, 12]}

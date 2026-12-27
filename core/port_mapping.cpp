@@ -14,6 +14,7 @@
 #include <miniupnpc/upnperrors.h>
 
 #include "logging.h"
+#include "test_mode.h"
 
 namespace {
 
@@ -50,13 +51,13 @@ struct Gateway {
 };
 
 bool FindGatewayOn(const char* lanAddress, Gateway& gw) {
-#ifdef SYNCPLAY_TESTING
-    // Tests must never touch the real router: talk to a stand-in instead.
-    (void)lanAddress;
-    gw.valid = UPNP_GetIGDFromUrl("http://127.0.0.1:28290/desc.xml", &gw.urls, &gw.data,
-                                  gw.lanAddress, sizeof(gw.lanAddress)) == 1;
-    return gw.valid;
-#else
+    if (TestMode()) {
+        // Tests must never touch the real router: talk to a stand-in instead.
+        const std::string url = EnvValue(L"SYNCPLAY_TEST_ROUTER");
+        gw.valid = !url.empty() && UPNP_GetIGDFromUrl(url.c_str(), &gw.urls, &gw.data, gw.lanAddress,
+                                             sizeof(gw.lanAddress)) == 1;
+        return gw.valid;
+    }
     int error = 0;
     UPNPDev* devices = upnpDiscover(1500, lanAddress, nullptr, UPNP_LOCAL_PORT_ANY, 0, 2, &error);
     if (!devices)
@@ -76,7 +77,6 @@ bool FindGatewayOn(const char* lanAddress, Gateway& gw) {
         FreeUPNPUrls(&gw.urls);
     gw.valid = usable;
     return usable;
-#endif
 }
 
 int AddMapping(const Gateway& gw, uint16_t external, uint16_t internal) {
@@ -112,6 +112,7 @@ PortMappingStatus OpenPort(uint16_t port, const std::vector<std::string>& lanAdd
         return status;
     }
 
+    status.routerFound = true;
     char external[64]{};
     if (UPNP_GetExternalIPAddress(gw.urls.controlURL, gw.data.first.servicetype, external) ==
             UPNPCOMMAND_SUCCESS &&
@@ -150,6 +151,7 @@ void Worker(uint64_t generation, uint16_t port, std::vector<std::string> lanAddr
         const bool winsock = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
         Gateway gw;
         uint16_t mapped = 0;
+        bool worked = false;
         for (;;) {
             {
                 std::lock_guard<std::mutex> lock(g_mutex);
@@ -167,8 +169,14 @@ void Worker(uint64_t generation, uint16_t port, std::vector<std::string> lanAddr
                     g_status = status;
             }
             std::unique_lock<std::mutex> lock(g_mutex);
-            if (!mapped)
+            if (!mapped && !worked)
                 break; // the user can retry by copying the link again
+            if (!mapped) { // it worked before: the router may be starting again
+                if (g_cv.wait_for(lock, std::chrono::minutes(1), [&] { return generation != g_generation; }))
+                    break;
+                continue;
+            }
+            worked = true;
             if (g_cv.wait_for(lock, kRenewEvery, [&] { return generation != g_generation; }))
                 break;
         }

@@ -1,0 +1,39 @@
+SyncPlay uses the work of other people. These parts are inside the installed folder.
+The licence texts named here lie beside this file.
+
+Libraries you may replace
+  Qt 6 (Qt6*.dll, plugins\, qml\)     LGPL 3.0                  LGPL-3.0.txt, GPL-3.0.txt
+      Copyright (C) The Qt Company Ltd. and other contributors.
+      Unchanged official binaries. Source: https://download.qt.io/official_releases/qt/
+      Parts of other projects inside Qt: Qt-components.txt
+  mpv (libmpv-2.dll)                  LGPL 2.1 or later         LGPL-2.1.txt
+      Built without GPL parts (-Dgpl=false). Source: https://github.com/mpv-player/mpv
+      Build recipe with the exact versions of everything inside:
+      https://github.com/zhongfly/mpv-winbuild
+  FFmpeg (inside libmpv-2.dll)        LGPL 2.1 or 3.0           LGPL-2.1.txt, LGPL-3.0.txt
+      Source: https://ffmpeg.org
+      libmpv-2.dll also holds libplacebo (LGPL 2.1), libass (ISC), LuaJIT (MIT), shaderc and
+      SPIRV-Cross (Apache 2.0) and others; the build recipe above lists them all.
+  Qt, mpv and FFmpeg are separate DLLs. You may put your own compatible builds in their place,
+  and you may take SyncPlay apart as far as that needs it.
+
+Other libraries
+  libdatachannel, libjuice            MPL 2.0                   libdatachannel.txt, libjuice.txt
+      Source: https://github.com/paullouisageneau/libdatachannel
+              https://github.com/paullouisageneau/libjuice
+  usrsctp                             BSD 3-clause              usrsctp.txt
+  plog                                MIT                       plog.txt
+  OpenSSL                             Apache 2.0                openssl.txt
+  Opus                                BSD 3-clause              opus.txt
+  SpeexDSP                            BSD 3-clause              speexdsp.txt
+  miniaudio                           Public domain or MIT-0    miniaudio.txt
+  miniupnpc                           BSD 3-clause              miniupnpc.txt
+  JSON for Modern C++                 MIT                       nlohmann-json.txt
+
+Programs
+  yt-dlp (tools\yt-dlp.exe)           Unlicense                 https://github.com/yt-dlp/yt-dlp
+  Microsoft Visual C++ runtime        Microsoft redistributable (msvcp140*.dll, vcruntime140*.dll)
+
+Fonts                                 SIL Open Font License 1.1, one text per font in fonts\
+  Chivo, Chivo Mono, DM Sans, DM Serif Display, Figtree, Instrument Sans, Rubik,
+  Schibsted Grotesk, Vazirmatn

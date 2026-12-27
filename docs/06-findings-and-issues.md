@@ -1,233 +1,153 @@
 # 06 — Findings & Issues
 
-Observations from reading the full tree. Each item is tagged with how strongly it's
-confirmed:
-
-- **[verified]** — confirmed by directly reading the relevant code in this review.
-- **[observed]** — reported from a careful read; plausible and specific, but treat as
-  "investigate / confirm" before acting.
+What a developer should know that the code does not show at once: security rules that must stay, traps
+that cost time before, limits we accept, and what is unfinished. Fixed bugs of 1.x are left out unless they
+teach something; the git history has them.
 
 ---
 
-## Design-vs-reality drift
+## Security rules
 
-### The design doc describes a product that wasn't built — [verified]
-`SyncPlayDoc.txt` describes a WebRTC P2P mode with offer/answer signaling, STUN/TURN,
-DTLS-encrypted data channels, and source files `network/p2p_peer.{h,cpp}` +
-`network/voice_peer.{h,cpp}`. **None of those files exist.** The shipped network layer
-is `signaling_client` + `signaling_server` + `relay_voice`, and the only libdatachannel
-types used are `rtc::WebSocket` / `rtc::WebSocketServer` (confirmed by grep — no
-`PeerConnection`/`DataChannel`). So libdatachannel is just a WebSocket library here.
+Everything that comes from another person is untrusted, also from the host.
 
-**Implication:** the doc's security claims ("encrypted P2P channel", "no metadata on
-signaling server") do **not** describe the running app. `README.md` is accurate (it
-explicitly says the default path uses no STUN/TURN/WebRTC P2P); `SyncPlayDoc.txt` is
-aspirational. Anyone using the doc as a spec will be misled.
+### 1. File names from other people
 
----
+A shared file arrives with a name chosen by the sender. In C++ `folder / name` becomes `name` alone when
+it is an absolute path, and `..` leaves the folder. 1.x once wrote wherever the sender wanted.
+`sanitizeShareFileName` reduces the name to a bare file name, and `resolveSharePath` never overwrites a
+file. Every new way to receive a file must use both. A path that a peer sends is never opened or shown in
+Explorer.
 
-## Security
+### 2. Files need a yes
 
-### 1. Path traversal / arbitrary file write in file sharing — [verified] · HIGH · ✅ FIXED
-> **Fixed (this session):** added `sanitizeShareFileName` in `sync/sync_session.cpp`
-> (reduces the remote name to a bare filename, strips separators/drive/`..`, and
-> replaces illegal characters); `resolveSharePath` now uses it. The companion
-> `FILE|` chat open-vector is also closed (see item 1b).
+Files wait under a random name in `%TEMP%\SyncPlay-incoming` until the user accepts and the checksum is
+right. Pictures in the chat are the exception, if "Show pictures people send" is on: up to 8 MB, only
+PNG, JPEG, WebP and GIF recognised by content, and still pictures are written again as our own file before
+they are shown.
 
-At the time, `SyncSession::resolveSharePath` built the download path
-as `downloadsDir() / Trim(name)` where `name` is supplied by the remote peer
-(`share_meta`). Only `Trim()` is applied.
+### 3. Invite links need a yes
 
-- In C++ `std::filesystem`, `base / rhs` **replaces** `base` entirely when `rhs` is an
-  absolute path (e.g. `C:\Windows\...`).
-- `..\` components in a relative name escape the Downloads folder.
+A `syncplay://` link can come from any web page, and whoever runs the room controls the film. A clicked
+link only opens the question "Join this room?".
 
-A malicious peer in a session can therefore write the `.part` file and the final file
-**anywhere the user can write**. The chunk validation (in-order, size caps, SHA-1) is
-otherwise solid, but the *destination* is unchecked.
+### 4. Text from other people
 
-**Fix sketch:** reduce to a bare filename (`std::filesystem::path(name).filename()`),
-reject empty/`.`/`..`/separators/drive specifiers, and verify the resolved
-`weakly_canonical` path stays under `weakly_canonical(downloadsDir())`.
+`ChatText` is the only place that turns text into markup. Names, titles and messages are shown as plain
+text everywhere else.
 
-### 1b. Untrusted path open via `FILE|` chat message — [verified] · HIGH · ✅ FIXED
-A peer can send a relay `chat` message of the form `FILE|sender|name|path|size`; the
-receiver's handler in `src/main.cpp` stored the peer-supplied `path` into
-`ChatLine.filePath`, and the "Folder" button / file-card double-click passes it to
-`ShellExecuteW("explorer.exe", <path>)` — i.e. a remote peer (plus one victim click)
-could open an arbitrary path, UNC share, or executable.
-> **Fixed (this session):** the `FILE|` handler no longer reads or stores the
-> peer-supplied path. The legitimate local download path is delivered only by the
-> share-progress callback, which writes inside the (now-sanitized) Downloads folder.
+### 5. The host decides
 
-### 2. No transport encryption / weak auth — [verified] · trusted-LAN only
-Plain `ws://`, no TLS. The only access control is knowing the 6-char session code
-(32⁶ ≈ 1.07e9) or the password; since 1.3.0 ten wrong codes block an address for 5 minutes, and
-acting as host needs a secret key. Chat, files, and voice travel in cleartext. Fine for
-a trusted LAN; not safe over an untrusted network. (See
-[05-signaling-protocol.md](05-signaling-protocol.md).)
+A guest can ask to pause or jump, never send `state`. Joining as host needs `hostKey`, a secret that never
+leaves the host's process. The host's film server gives out only the file being played, never a path from
+the request.
 
-### 3. Session password stored in plaintext — [observed]
-`sessionPassword` is held in `AppState` and written verbatim to
-`%APPDATA%/SyncPlay/config.json`. The file is readable by the
-user's profile; no obfuscation/encryption.
+### 6. What the code protects, and what not
+
+- Ten wrong codes from one address block it for 5 minutes, even for the right code.
+- Watching or probing an encrypted connection between 2.x apps does not help in guessing the code (CPace).
+- **The meeting servers are different.** Topic and key come from the code alone, so whoever watches a
+  server can try codes at home without asking anybody. scrypt makes each try slow, and a generated code has
+  2^40 possibilities. A password that people choose is not safe there, so it is never used for the internet
+  road. "Keep this code" gives friends the same comfort with a code that cannot be guessed.
+- **Removing somebody makes a new code** and ends the password for that room, because an app that starts again
+  gets a new id. The others are told the new code.
+- A typed address with an 8-character code still falls back to a plain connection when the host does not answer
+  `hello`, because hosts of 1.x can have such a password. Links with `v=2` never fall back.
+- 1.x connections are not encrypted. Everybody on the way can read chat, voice and files.
+- On a direct connection the host and each guest see each other's IP address.
+- **A room is open to the whole internet by default.** With "Friends on other networks" on, the router is
+  asked for a port as soon as the room opens. What can be reached then, and what may stay behind after a
+  crash, is in [05](05-signaling-protocol.md#the-router-port). Whatever the server answers before `join` is
+  answered to strangers too.
+
+### 7. What is stored
+
+The room password, the OpenSubtitles key and the open room (`room.dat`) are encrypted for the Windows user.
+Chats are not: the files are readable text, and only the room's code is hidden from the file name.
 
 ---
 
-## Bugs
+## Traps
 
-### 4. volume & speed are saved but never restored — [verified] · MEDIUM · ✅ FIXED
-> **Fixed (this session):** `load_config` now takes optional `float* volume/speed`
-> out-params and reads them back; `wWinMain` restores them onto mpv right after
-> `load_config` so they survive restarts.
+### Network
 
-`save_config` writes `j["volume"]` and `j["speed"]`, but
-`load_config` never reads them back, and `src/main.cpp` (which calls `load_config` at
-line 1053) only ever reads volume/speed *from mpv at runtime*. Net effect: a user's
-volume and playback speed silently reset to defaults on every launch.
+- **The preferred network adapter does not limit the server.** It changes the address in invites. The
+  server always listens on all adapters (`0.0.0.0`).
+- **Port 49152 is in the range Windows gives out freely.** Hyper-V and WSL can reserve blocks of it, so
+  28252 to 28254 and then any free port follow. LAN discovery has a second port for the same reason.
+- **The WebSocket library sets `SO_REUSEADDR`**, which on Windows lets two programs share a port. The
+  server therefore tests the port first.
+- **`send()` of libdatachannel throws** when the other side has just gone, even right after `isOpen()`.
+  This once ended the host's app. All sending goes through `Link`, which catches it.
+- **libdatachannel does not check certificates for `wss://` on Windows.** The meeting servers are reached
+  through WinHTTP instead (`wss_client`).
+- **UPnP must search on the right adapter.** A VPN or a virtual adapter otherwise swallows the question.
+- **Mesh VPN addresses (100.64.0.0/10) do not count as private.** They are not put into invites, so guests
+  type `address:port CODE`.
 
-Several panel dock-geometry fields show the same asymmetry (written by `save_config`,
-not read by `load_config`) — [observed].
+### Sync
 
-### 5. Front-buffer use-after-free / tearing on resize — [verified] · MEDIUM · ✅ FIXED
-`update_video_texture` (`render/render_sw.cpp`) snapshotted the front buffer pointer
-under the lock but did the `memcpy` *after* releasing it. The render thread can swap
-`frontIndex` and reallocate that (now back) buffer during a concurrent resize, so the
-UI thread could read freed/torn memory.
-> **Fixed (this session):** the lock is now held across the entire `Map`/copy/`Unmap`,
-> so the render thread cannot swap or reallocate mid-copy. (`WRITE_DISCARD` keeps the
-> map non-blocking, so the render thread only ever waits the brief copy duration.)
+- **A jump is announced when it lands**, not when it is asked for. mpv returns the old position until then,
+  and a paused guest would stay at the old place.
+- **No `state` while a stream is loading again.** The player reports position 0 then.
+- **A guest that is loading must not jump.** That empties its buffer and it loads again.
+- **The paused state is repeated every 5 s.** A pause that was sent once and got lost left a guest playing.
+- **mpv's position moves in steps of a frame** (42 ms at 24 pictures a second). Compare smoothed positions
+  only, or the correction never rests.
 
-### 6. Pause has no heartbeat — ✅ FIXED (1.3.2)
-A pause was sent once, so a guest that missed it kept playing. The host now repeats its
-state every 5 s while paused; guests ignore repeats they already follow. Covered by the
-`pause_repeat` test. Still open: sources with no known duration (some live streams) are not
-repeated, and guests on 1.3.1 or older may re-seek on each repeat when a seek landed more
-than 0.05 s off target. (See [04-sync-algorithm.md](04-sync-algorithm.md).)
+### Player
 
-### 7. "Preferred interface" bind is non-functional — [observed] · LOW
-`SignalingServer::start` always sets `bindAddress = "0.0.0.0"` and never honors the
-preferred interface for binding — it only affects the advertised `serverUrl()`.
+- **libmpv has `ytdl` off by default**, unlike the mpv program.
+- **The yt-dlp hook remembers a failed search** until its option changes (`lookForYtDlp`).
+- **An import library made from the DLL must name `libmpv-2.dll`**, or the app looks for `mpv.dll`.
+- **libmpv-2.dll cannot load without a `vulkan-1.dll`**, which only graphics drivers bring. Ours
+  (`src/platform/vulkan`) says that there is no Vulkan; the app draws with Direct3D 11. If a newer libmpv asks for
+  more functions, add them there: `dumpbin /imports:vulkan-1.dll libmpv-2.dll`.
+- **mpv must end before Qt's renderer does**, and its device state must be cleared around every call.
+- **Answers from mpv come late** and may belong to the film before. Compare `filmNo` before using one.
 
-### 8. Dead / vestigial code — [observed] · ✅ MOSTLY FIXED
-- ✅ `SyncManager::update()` — removed (was captured-and-discarded / no-op; verified
-  no callers anywhere).
-- ✅ `Session::pendingForHost` / `pendingForGuests` (`signaling_server`) — fields and
-  the dead clear/flush block removed (nothing ever populated them).
-- ✅ `example.html` (stock IANA "Example Domain" page) — deleted.
-- Guest `sendStateNow()` early-returns (`!m_hostingSession`), making the guest
-  state-verification branch unreachable — *left as-is* (harmless guard, removing it
-  risks changing the host/guest gating).
+### Windows
 
----
-
-## Performance
-
-### 9. Voice is raw PCM over base64 JSON — [verified]
-s16/48 kHz/mono, base64'd in `relay_voice_frame` (~768 kbps + ~33% base64 inflation),
-no Opus/codec. Received audio more than 250 ms behind is skipped (1.3.1), but there is no
-real jitter buffer. Very heavy compared to a
-real WebRTC/Opus path.
-
-### 10. Realtime audio callback takes a mutex — [observed]
-`RelayVoice::audioCallback` runs on the miniaudio realtime thread and locks
-`std::mutex`es (`m_incomingMutex`/`m_outgoingMutex`) — risks priority inversion /
-glitches under contention. Common but technically unsafe for hard-realtime audio.
-
-### 11. Per-pixel alpha fill every frame — [observed] · ✅ IMPROVED
-`update_video_texture` rewrote each pixel's alpha to `0xFF` in a *second* pass over the
-destination after the row `memcpy` (mpv writes `bgr0`).
-> **Improved (this session):** copy + opaque-alpha are now a single 32-bit pass
-> (`d[x] = s[x] | 0xFF000000u`), halving destination memory traffic. (Eliminating the
-> write entirely would require an opaque blend/texture-format change in the ImGui draw
-> path — left as-is.)
+- **Paths go through `core/utf.h`.** A `std::string` path uses the Windows code page and breaks on other
+  names.
+- **Nothing slow on the GUI thread.** A film on a network drive that is gone takes seconds to answer "does
+  it exist?".
+- **The window is shown after its first frame**, or Windows paints it white while the app starts.
 
 ---
 
-## Minor / latent — [observed]
+## Limits we accept
 
-- ✅ **FIXED** — `openFileDialog` `COMDLG_FILTERSPEC` dangling-pointer risk: the parser
-  now builds the whole `owned` string vector first, then takes `c_str()` pointers in a
-  second pass, so a vector reallocation can't dangle a captured pointer.
-- ✅ **FIXED** — Settings → Connection tab no longer sets `app.dirty = true` every
-  frame; the individual controls already mark dirty on change, so autosave churn is
-  gone.
-- ✅ **FIXED** — `computePartialHashHexUtf8` now opens via a wide path
-  (`WideFromUtf8(path).c_str()`) on Windows, so non-ASCII media paths hash correctly
-  (they previously returned an empty hash, breaking file verification for those files).
-- ✅ **FIXED** (quality) — `BeginPanel` / `BeginPanelNoScroll` deduplicated behind a
-  shared `BeginPanelImpl` in `ui/panel_utils.cpp`.
-- `RenderChatTextTexture` / chat texture caches hold D3D SRVs; release paths *appear*
-  balanced but any early-return that skips a release would leak. *Left as-is.*
-- ✅ **FIXED** — fonts are rebaked when the window moves to a different-DPI monitor.
-- Several session setters are called every frame a panel is visible rather than on
-  change (idempotent, but wasteful).
+- **No relay server.** Two routers that both refuse direct connections cannot be joined by a code alone. A
+  relay would cost money and see all the traffic.
+- **Free meeting servers.** They are run by others without any promise. Three are used at once; the list is
+  in `rendezvous.cpp`, with the reasons why others were left out. Apps with different lists still meet if
+  one server is common.
+- **After "New code" or a removal, 1.x guests stay in the room** but cannot come back by themselves after a lost
+  connection: they do not know the message that brings the new code.
+- **The host's upload** is shared by all guests who watch the host's film.
+- **The room lives in the host's app.** Nobody else can take it over.
+- **1.x guests** correct their film with the old method, so they are less exact than 2.x guests.
 
 ---
 
-## Suggested priorities
+## Unfinished or inconsistent
 
-✅ Done so far: **#1 path traversal**, **#1b `FILE|` open-vector**,
-**#4 volume/speed persistence**, **#5 render use-after-free**, **#11 alpha-fill pass**,
-**#8 dead code** (`SyncManager::update`, server pending-vectors, `example.html`),
-**autosave churn**, **non-ASCII partial-hash**, **file-dialog dangling filter pointers**,
-**`BeginPanel` dedup**.
+State of 2.0.0 before release.
 
-### Done since (previously deferred, needed a build)
-- ✅ **Panels extracted** out of `main.cpp` into `ui/panels.{h,cpp}` as
-  `Draw*Panel(PanelContext&)` — the by-reference lambdas became a per-frame
-  `PanelContext` bundle.
-- ✅ **Runtime DPI re-scale** on `WM_DPICHANGED` — the ImGui font atlas is rebaked at
-  the new scale (`ImGui_ImplDX11_InvalidateDeviceObjects` + re-bake).
-- ✅ **Latency compensation + auto-reconnect** — RTT ping/pong, `lat`-corrected guest
-  apply, and backoff rejoin with state resync (see [04-sync-algorithm.md](04-sync-algorithm.md)).
-- ✅ **GPU decode** — `hwdec=auto-copy-safe`.
-- ✅ **Crash minidumps**, **startup update check**, **proprietary `LICENSE`**,
-  single-sourced version + **release CI**.
+- **The release workflow** (`.github/workflows/release.yml`) is new and has never run on GitHub. The libmpv
+  build it needs disappears from its site after 30 days, so it is first looked for in a release `build-files`
+  of our own repository.
+- **Memory reserved by the graphics driver** climbs to 1.1 to 1.3 GB while films play, then stops. Real use stays near
+  350 MB. The cause is not known.
+- **Never tried, because it needs other hardware or people:** two homes with real routers, two PCs finding each
+  other on a network, IPv6, the sound of a call on real microphones, an HDR screen, losing the graphics device.
 
-- ✅ **Hardening pass (1.3.0)**, each covered by `tests/session_tests.cpp`: malformed
-  messages no longer crash the host; guests cannot send `state` or join as host; a
-  restarted host is followed again (the guest resets its sequence high-water mark);
-  wrong codes are reported; joining elsewhere stops our own server; `config.json` is
-  replaced atomically; UTF-8 paths work everywhere (`PathFromUtf8` / `Utf8FromPath`),
-  including Windows user names outside the ANSI code page; incoming files need consent
-  and transfers are paced.
+### No button yet
 
-- ✅ **Fix pass (1.3.1)**, tests in the same file unless noted:
-  - *Host crash when a guest dropped mid-send* — the cause of two real crash dumps (uncaught
-    exception from `rtc::WebSocket::send`). See `SafeSend`.
-  - *Seeking while paused left guests behind* — mpv's `time-pos` still returns the old
-    position right after a seek. State is now sent on `MPV_EVENT_PLAYBACK_RESTART`; after a
-    stream reload it is held until the seek back has landed. (Checked against libmpv
-    directly; not in the test file.)
-  - Passwords with lowercase letters could not be typed in the join box.
-  - Everybody was asked again to open the stream whenever somebody joined.
-  - Hosting again while a stream played did not offer it to guests.
-  - An unreachable or invalid address left a dead session open, or ended the app.
-  - Voice delay built up after a hiccup; one guest's large file could fill the host's memory.
+The settings `subMarginX`, `subMarginY` and `subAlignY` work in C++ but nothing in QML uses them.
 
-### Remaining (design decisions, not bugs)
-- **Default port 49152 sits in Windows' dynamic range.** Hyper-V/WSL can reserve blocks of
-  it; hosting then falls back to another port automatically (see 05).
-- **No transport encryption.** Adding it changes the protocol, so the Android app has to
-  ship support at the same time.
-- **#9/#10 voice** — Opus + a lock-free audio queue, if voice quality/CPU matters.
-  (Considered and deliberately deferred — bandwidth is fine on LAN.)
-- **#3 plaintext `sessionPassword`** in `config.json` — omit or obfuscate (currently a
-  deliberate LAN-convenience choice).
-- **#7 preferred-interface bind** — binding `0.0.0.0` works; honoring the preferred
-  interface for the *bind* (not just the advertised URL) is a behavior change.
-- **`SyncPlayDoc.txt`** describes an unbuilt WebRTC P2P design. It is kept as history and says
-  so at the top.
-- **`core/playback_clock.h` is unused** and could be removed.
-- ~~**Single-instance invite handoff**~~ — **done.** A `syncplay://` link clicked while
-  the app is running is forwarded to the existing instance over `WM_COPYDATA`
-  (sent from `wWinMain`, received in `platform/platform.cpp`).
-- ~~**Invite links auto-joined without confirmation**~~ — **fixed (1.3.0).** Reported by
-  the Android port. `syncplay://` carries an arbitrary relay URL, and joining hands
-  playback authority (play/pause/seek/speed), chat and the `open_url` prompt to whoever
-  runs it — so any web page or chat message could redirect the player with one click,
-  and on the already-running path silently drop an active session. Now
-  `ParseSyncplayLink` rejects any URL that is not `ws`/`wss`/`http`/`https` or is over
-  2048 bytes, and both entry paths stage the invite behind a consent dialog naming the
-  host and code (warning when it would replace a live session).
+### Old documents
+
+`SyncPlayDoc.txt` is the design of the first version and describes neither 1.x nor 2.0.
+`docs/v2/feature-inventory.md` lists what 1.3.2 had; many files it names are gone.

@@ -1,0 +1,29 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "base", "hidden": true, "generator": "Ninja", "binaryDir": "${sourceDir}/build/release",
+      "toolchainFile": "$env{SYNCPLAY_VCPKG}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_PREFIX_PATH": "$env{SYNCPLAY_QT}",
+        "MPV_ROOT": "$env{SYNCPLAY_MPV}",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "VCPKG_INSTALLED_DIR": "$env{SYNCPLAY_LIBS}",
+        "VCPKG_MANIFEST_INSTALL": "OFF"
+      }
+    },
+    {
+      "name": "release", "inherits": "base", "displayName": "The development PC",
+      "environment": {
+        "SYNCPLAY_QT": "D:/Qt/6.11.3",
+        "SYNCPLAY_MPV": "D:/Qt/mpv-sdk/x",
+        "SYNCPLAY_VCPKG": "C:/vcpkg",
+        "SYNCPLAY_LIBS": "D:/Qt/vcpkg_installed"
+      }
+    },
+    {
+      "name": "env", "inherits": "base", "displayName": "Any other PC: these four variables from the environment"
+    }
+  ]
+}
