@@ -114,6 +114,7 @@ void MpvPlayer::addSubtitle(const QString& path) {
             emit failed(tr("%1 could not be read as subtitles. Try another file.").arg(QFileInfo(path).fileName()));
             return;
         }
+        d->film.added.append({isUrl(path) ? path : QDir::toNativeSeparators(path), false});
         Settings::instance()->setSubtitlesOn(true);
         App::instance()->toast(tr("Subtitles loaded"), QStringLiteral("good"));
     });
@@ -123,7 +124,10 @@ void MpvPlayer::addExternalAudio(const QString& path) {
     if (!d->film.loaded || path.isEmpty()) return;
     d->command({"audio-add", isUrl(path) ? path : QDir::toNativeSeparators(path), "select"}, [this, path](int error, const QVariant&) {
         if (error < 0) emit failed(tr("%1 could not be read as sound. Try another file.").arg(QFileInfo(path).fileName()));
-        else App::instance()->toast(tr("Audio track loaded"), QStringLiteral("good"));
+        else {
+            d->film.added.append({isUrl(path) ? path : QDir::toNativeSeparators(path), true});
+            App::instance()->toast(tr("Audio track loaded"), QStringLiteral("good"));
+        }
     });
 }
 
@@ -284,6 +288,22 @@ void MpvPlayer::setRotation(int degrees) {
     if (degrees == d->rotation) return;
     d->rotation = degrees;
     d->applyView();
+    emit viewChanged();
+}
+
+// Out of the way of the controls. Subtitles that are higher up anyway stay where they are.
+void MpvPlayer::Private::placeSubtitles() {
+    const Settings* s = Settings::instance();
+    double at = std::clamp(s->subPosition(), 0.0, 150.0);
+    if (lift > 0 && s->subAlignY() == 2) at = std::min(at, 100 * (1 - lift) + 3);   // 3: part of the margin they have anyway
+    set("sub-pos", at);
+}
+double MpvPlayer::subtitleLift() const { return d->lift; }
+void MpvPlayer::setSubtitleLift(double share) {
+    share = std::isfinite(share) ? std::clamp(share, 0.0, .6) : 0.0;
+    if (share == d->lift) return;
+    d->lift = share;
+    d->placeSubtitles();
     emit viewChanged();
 }
 

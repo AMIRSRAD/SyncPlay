@@ -9,7 +9,9 @@ Item {
     height: 26
     property int beat: 1                 // which dot is lit; stepped, so typing costs 3 redraws a second
     Timer { interval: 300; repeat: true; running: root.on && root.visible && !Settings.reduceMotion; onTriggered: root.beat = (root.beat + 1) % 4 }
+    implicitWidth: line.implicitWidth
     Row {
+        id: line
         spacing: 8; anchors.verticalCenter: parent.verticalCenter
         opacity: root.on ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Theme.ms(160) } }

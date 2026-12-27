@@ -50,6 +50,16 @@ Subtitles are drawn by mpv as part of the film.
    that use it never hold a dead pointer.
 4. Qt draws the scene with it.
 
+**When the film changes its size.** With many films mpv compiles a new shader for every size the picture has
+not had before. That takes up to half a second, and the render thread stands still meanwhile. Therefore:
+
+- While the chat slides in or out, mpv goes on drawing at the old size and `VideoItem` only scales the picture
+  (`sliding`). It is drawn at the new size once, at the end.
+- In a room, the sizes that one click can bring (with and without the chat, in the window and in full screen,
+  `sizesToCome` in `Main.qml`) are drawn once, unseen, with the first picture of a film
+  (`VideoSurface::rehearse`). While a film plays, only the likeliest is made ready; the others wait for a pause.
+- mpv keeps the compiled shaders in `shader-cache`, so all this costs a few milliseconds the next time.
+
 Rules that keep two renderers on one device apart:
 
 - The device is made thread-safe (`SetMultithreadProtected`) at once. mpv does that itself only when its
@@ -70,6 +80,9 @@ films it saves what the screen shows.
 graphics card. Every glass panel samples that one texture (`qml/shaders/glass.frag`). All steps are
 recorded in the frame that shows the picture. A chain of layered effects would ask for a new window
 update at every step, and turned 24 film frames a second into 150 redraws.
+
+Beside the film, where the chat lies, the shader goes on with the blurred film as in a mirror, so the glow has no
+visible edge.
 
 Only the theme "Dark glass" shows glass over a film that fills the window. The others put the film in a
 frame (`FilmFrame.qml`, `frame.frag`).

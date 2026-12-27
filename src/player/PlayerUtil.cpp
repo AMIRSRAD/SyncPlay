@@ -210,10 +210,13 @@ QString ytdlFormat(const QString& quality, int screenHeight) {
 }
 
 Failure explainFailure(const QString& path, bool stream, const QString& mpvError, const QStringList& log) {
-    const QString all = log.join(u'\n').toLower();
+    // Without addresses: "/v/14041.mp4" is not the answer 404.
+    static const QRegularExpression address(QStringLiteral("[a-z][a-z0-9+.-]*://\\S+"));
+    const QString all = log.join(u'\n').remove(path, Qt::CaseInsensitive).toLower().remove(address);
     const auto has = [&](const char* s) { return all.contains(QLatin1String(s)); };
     if (isRemoteFile(path))
         return {tr("The host's film stopped being available. Ask the host to open it again."), false};
+    const auto code = [&](const char* c) { return all.contains(QRegularExpression(QStringLiteral("\\b%1\\b").arg(QLatin1String(c)))); };
     if (!stream) {
         const QString name = QFileInfo(path).fileName();
         if (has("no such file") || has("cannot open file") || !QFileInfo::exists(path)) {
@@ -233,13 +236,13 @@ Failure explainFailure(const QString& path, bool stream, const QString& mpvError
             return {tr("%1 only shows this video to people who are signed in, so SyncPlay cannot open it.").arg(host), true};
         if (has("not available in your country") || has("geo restrict") || has("geo-restrict") || has("blocked it in your country"))
             return {tr("%1 does not offer this video in your country.").arg(host), true};
-        if (has("video unavailable") || has("has been removed") || has("no longer available") || has("404"))
+        if (has("video unavailable") || has("has been removed") || has("no longer available") || code("404"))
             return {tr("This video is not available any more on %1.").arg(host), true};
         if (has("unsupported url") || has("no video") || has("is not a valid url"))
             return {tr("No video was found on this %1 page. Try a link to the video itself.").arg(host), true};
     }
-    if (has("404") || has("410 gone")) return {tr("%1 says there is nothing at this address. Check the link.").arg(host), true};
-    if (has("401") || has("403")) return {tr("%1 refused to send this video. The link may have expired; get a new one.").arg(host), true};
+    if (code("404") || has("410 gone")) return {tr("%1 says there is nothing at this address. Check the link.").arg(host), true};
+    if (code("401") || code("403")) return {tr("%1 refused to send this video. The link may have expired; get a new one.").arg(host), true};
     if (has("resolve hostname") || has("could not resolve") || has("getaddrinfo") || has("failed to resolve"))
         return {tr("%1 could not be found. Check the address and your internet connection.").arg(host), false};
     if (has("refused") || has("could not connect") || has("couldn't connect") || has("connection failed"))

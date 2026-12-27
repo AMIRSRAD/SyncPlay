@@ -33,6 +33,8 @@ std::optional<Saved> decode(const QString& text);
 // reached on a screen; otherwise it is centred on the main one. Never larger than the work area.
 RECT place(const Saved& s, const QList<Monitor>& monitors);
 RECT centred(int w, int h, const Monitor& m);
+// A maximised window was sent to another screen: its normal place goes along, at the same spot there.
+Saved moved(const Saved& s, const Monitor& from, const Monitor& to);
 
 enum class Under { Nothing, TitleBar, Control, MaxButton };
 // WM_NCHITTEST inside the client area. `frame` is the resize border, 0 when the window cannot be

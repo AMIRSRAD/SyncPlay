@@ -37,7 +37,7 @@ Item {
     Column {
         id: hero
         x: Theme.framed ? root.art.x + 40 : root.side
-        y: Theme.framed ? root.art.y + Math.max(16, (root.art.height - height) / 2) : root.low ? 84 : Math.max(110, parent.height * .142)
+        y: Theme.framed ? root.art.y + Math.max(16, (root.art.height - height) / 2) : shelf.visible ? (root.low ? 84 : Math.max(110, parent.height * .142)) : Math.max(76, (line.y - (again.shown ? 74 : 0) + 60 - height) / 2)
         width: Theme.framed ? root.art.width - 80 : parent.width - 2 * root.side
         spacing: 0
         Txt { text: root.hostPlays ? qsTr("Playing in %1").arg(Session.roomName || qsTr("this room")) : root.visiting ? qsTr("You are in") : root.returning ? qsTr("Continue where you stopped") : qsTr("Welcome to SyncPlay"); color: root.ink2; font.pixelSize: 17 }
@@ -45,10 +45,10 @@ Item {
             text: root.hostPlays ? Session.hostMediaTitle : root.visiting ? Session.roomName || qsTr("The room") : root.returning ? root.latest.title ?? "" : qsTr("Films are better together")
             color: root.ink
             font.family: Theme.display; font.weight: Theme.displayWeight
-            font.pixelSize: root.low ? 44 : Theme.framed ? 54 : 60
+            font.pixelSize: root.low ? 42 : 54
             fontSizeMode: Text.HorizontalFit; minimumPixelSize: 30
             width: Math.min(parent.width, 1000)
-            topPadding: 4; bottomPadding: 2
+            topPadding: 6; bottomPadding: 6; font.letterSpacing: Theme.display === "Figtree" ? -1 : 0
         }
         Txt {
             color: root.ink2; font.pixelSize: 17
@@ -103,10 +103,11 @@ Item {
         Row {
             anchors { fill: parent; margins: 10 }
             spacing: 8
-            Btn { id: openBtn; size: 50; symbol: "folder"; text: line.tight ? "" : qsTr("Open a file"); Accessible.name: qsTr("Open a file"); onClicked: App.pickMedia() }
+            Btn { id: openBtn; size: 50; visible: root.returning && !root.visiting   // otherwise it is above already
+                  symbol: "folder"; text: line.tight ? "" : qsTr("Open a file"); Accessible.name: qsTr("Open a file"); onClicked: App.pickMedia() }
             TextField {
                 id: input
-                width: parent.width - openBtn.width - action.width - 16; height: parent.height
+                width: parent.width - (openBtn.visible ? openBtn.width + 8 : 0) - action.width - 8; height: parent.height
                 placeholderText: line.tight ? qsTr("Link or room code") : qsTr("Paste a video or YouTube link, or a room code")
                 font.family: Theme.family; font.pixelSize: 16
                 color: Theme.ink; placeholderTextColor: Theme.ink2
@@ -145,15 +146,14 @@ Item {
             readonly property int fit: Math.max(2, Math.round(line.width / 330))
             readonly property real cardWidth: (line.width - (fit - 1) * 20) / fit
             orientation: ListView.Horizontal
-            spacing: 20
             model: Library
             clip: root.width < root.fullWidth     // the chat is beside it
             boundsBehavior: Flickable.StopAtBounds
             snapMode: ListView.SnapToItem
-            delegate: PosterCard { width: index === 0 ? 0 : list.cardWidth; visible: index > 0; height: list.height
+            delegate: PosterCard { readonly property bool above: path === (Library.latest.path ?? "")   // it is the big picture already
+                                   width: above ? 0 : list.cardWidth + 20; rightPadding: 20; visible: !above; height: list.height
                                    ink: Theme.framed ? Theme.ink : root.ink; ink2: Theme.framed ? Theme.ink2 : root.ink2 }
-            leftMargin: -20
-            header: Item { width: 0 }
+            rightMargin: -20                      // the gap after the last card
             WheelHandler { onWheel: e => list.flick((e.angleDelta.y || e.angleDelta.x) * 12, 0) }
         }
     }

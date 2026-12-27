@@ -23,8 +23,7 @@
     X(double, uiScale, setUiScale, 1.0)                                        \
     X(bool, reduceMotion, setReduceMotion, false)                              \
     X(QString, chatMode, setChatMode, QStringLiteral("side")) /* side|float|hidden */ \
-    X(QString, chatModeFullscreen, setChatModeFullscreen, QStringLiteral("float")) \
-    X(bool, chatOverVideo, setChatOverVideo, true) /* false = film shrinks beside it */ \
+    X(QString, chatModeFullscreen, setChatModeFullscreen, QStringLiteral("same")) /* same|side|float|hidden */ \
     X(double, chatWidth, setChatWidth, 384.0)                                  \
     X(double, chatTextSize, setChatTextSize, 16.0)                             \
     X(bool, chatPopups, setChatPopups, true)                                   \

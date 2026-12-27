@@ -20,6 +20,7 @@ QtObject {
 
     readonly property var _defs: ({
         glass: {
+            art: ["#07131b", "#1b6a85", "#a8f0ff"],
             dark: true, framed: false, blur: true,
             bg: "#071017", bg2: "#071017", ink: "#f2f8fa", ink2: "#c3d0d6", ink3: "#90a3ac",
             accent: "#6fe0ea",
@@ -29,10 +30,11 @@ QtObject {
             border: Qt.rgba(1, 1, 1, .13), borderWidth: 1, shadow: .42, shine: .11,
             other: "transparent", otherInk: "#f2f8fa",
             radius: 22, radiusM: 14, radiusS: 10, play: "#ffffff", onPlay: "#071017",
-            family: "Figtree", display: "Figtree", mono: "Figtree", displayWeight: 800,
+            family: "Figtree", display: "Figtree", mono: "Figtree", displayWeight: 700,
             fonts: ["Figtree-Regular", "Figtree-Medium", "Figtree-SemiBold", "Figtree-Bold", "Figtree-ExtraBold"]
         },
         daylight: {
+            art: ["#0a0f2a", "#2a4cc8", "#c8d6ff"],
             dark: false, framed: true, blur: false,
             bg: "#ffffff", bg2: "#ffffff", ink: "#15171c", ink2: "#585d66", ink3: "#747983",
             accent: "#1f4bff",
@@ -46,6 +48,7 @@ QtObject {
             fonts: ["InstrumentSans-Regular", "InstrumentSans-SemiBold", "InstrumentSans-Bold"]
         },
         blackout: {
+            art: ["#0a0a0a", "#4e4e54", "#ffffff"],
             dark: true, framed: true, blur: false,
             bg: "#000000", bg2: "#000000", ink: "#ffffff", ink2: "#b0b0b0", ink3: "#8a8a8a",
             accent: "#ffffff",
@@ -59,6 +62,7 @@ QtObject {
             fonts: ["SchibstedGrotesk-Regular", "SchibstedGrotesk-SemiBold", "SchibstedGrotesk-Bold", "ChivoMono-Regular", "ChivoMono-Bold"]
         },
         theatre: {
+            art: ["#20050b", "#a3182f", "#ffc09a"],
             dark: true, framed: true, blur: false,
             bg: "#4a0d1a", bg2: "#1d060c", ink: "#fff3e6", ink2: "#e3bfb2", ink3: "#c39a90",
             accent: "#ffb27d",
@@ -72,6 +76,7 @@ QtObject {
             fonts: ["DMSans-Regular", "DMSans-SemiBold", "DMSans-Bold", "DMSerifDisplay-Regular"]
         },
         pop: {
+            art: ["#1a0f3d", "#d0437f", "#ffd0a0"],
             dark: false, framed: true, blur: false,
             bg: "#ffd23f", bg2: "#ffd23f", ink: "#17123a", ink2: "#4a3f52", ink3: "#5d5068",
             accent: "#ff5d8f",
@@ -85,6 +90,7 @@ QtObject {
             fonts: ["Rubik-Regular", "Rubik-SemiBold", "Rubik-Black"]
         },
         hifi: {
+            art: ["#14110f", "#b8481c", "#ffd9b0"],
             dark: false, framed: true, blur: false,
             bg: "#dedbd4", bg2: "#bdb9b0", ink: "#22211f", ink2: "#4a4843", ink3: "#5e5b54",
             accent: "#f2541b",
@@ -105,6 +111,7 @@ QtObject {
     readonly property bool blur: t.blur
     readonly property bool barFlat: t.barFlat ?? false   // control bar without its own box
     readonly property bool edge: t.edge ?? false         // film touches the window edge
+    readonly property var art: t.art                     // Home's picture: shadow, cloth, shine
     readonly property color bg: t.bg
     readonly property color bg2: t.bg2
     readonly property color ink: t.ink

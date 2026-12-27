@@ -835,7 +835,7 @@ static const Case kCases[] = {
     {"people", people}, {"who_did_it", who_did_it}, {"old_host", old_host}, {"old_guest", old_guest}, {"knocks", knocks},
     {"code_only", code_only}, {"host_closes", host_closes}, {"join_text", join_text}, {"steady_lan", steady_lan},
     {"steady_net", steady_net}, {"steady_bad", steady_bad}, {"own_folder", own_folder}, {"countdown", countdown},
-    {"wait_for_all", wait_for_all}, {"wait_limit", wait_limit}, {"host_film", host_film},
+    {"wait_for_all", wait_for_all}, {"wait_limit", wait_limit}, {"wait_other_film", wait_other_film}, {"shorter_copy", shorter_copy}, {"host_film", host_film},
     {"eight_guests", eight_guests}, {"big_share", big_share}, {"half_open", half_open}, {"comes_back", comes_back},
     {"fuzz", fuzz}, {"storm", storm},
 };

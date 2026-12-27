@@ -16,25 +16,36 @@ Window {
     property bool browsing: false        // Home on top while a film stays loaded
     readonly property bool cinema: App.fullscreen || test.cinema
     readonly property bool framed: Theme.framed && !cinema
-    readonly property string chatMode: cinema ? Settings.chatModeFullscreen : Settings.chatMode
+    // Full screen keeps the chat as it is, unless somebody wants it otherwise there.
+    readonly property bool chatApart: cinema && Settings.chatModeFullscreen !== "same"
+    readonly property string chatMode: chatApart ? Settings.chatModeFullscreen : Settings.chatMode
+    function setChatMode(mode) { Settings[chatApart ? "chatModeFullscreen" : "chatMode"] = mode }
+    property string draft                // what is being written, whichever box it is written in
     readonly property bool sideChat: chatMode === "side" && Session.active
     readonly property bool floatChat: playerOpen && Session.active && (chatMode === "float" || chatMode === "hidden" && Settings.chatPopups)
     readonly property bool sheetOpen: room.opened || settings.opened || dialogs.anyOpen
     readonly property real chatWidth: Math.max(300, Math.min(Settings.chatWidth, width * .42))
+    // The chat never lies on the film: it has a column of its own, and the film gets the rest.
+    property real dock: sideChat ? 1 : 0 // 0 to 1 while it slides
+    Behavior on dock { enabled: win.active || test.active; NumberAnimation { id: slide; duration: Theme.ms(260); easing.type: Easing.OutCubic } }
+    // Every panel keeps the same distance from the window, the film and each other.
+    readonly property bool carded: Theme.framed && !cinema
+    readonly property real gap: carded ? (Theme.edge ? 0 : 28) : cinema ? 24 : 16
+    readonly property real sideWidth: chatWidth + (carded ? 24 : 2 * gap)
+    readonly property real sideSpace: Math.round(dock * sideWidth)
 
     // ---- the film and the picture behind the panels
     readonly property Item backdrop: blur.item ?? blank
     readonly property alias blank: blank
     readonly property rect stageRect: playerOpen ? filmRect : Qt.rect(0, 0, width, height)
-    readonly property real sideSpace: sideChat && (framed || !Settings.chatOverVideo) ? chatWidth + (framed ? 24 : 32) : 0
-    readonly property rect filmArea: framed
-        ? Qt.rect(edge, titleBar.height + ring, width - 2 * edge - sideSpace, height - titleBar.height - 2 * ring - controls.framedHeight - (Theme.edge ? 0 : 8))
-        : Qt.rect(0, 0, width - sideSpace, height)
     readonly property real edge: Theme.edge ? 0 : 28 + Theme.frameWidth
     readonly property real ring: Theme.frameWidth
     readonly property real dpr: screen?.devicePixelRatio ?? 1
-    readonly property rect filmRect: {
-        const a = filmArea, s = Player.videoSize
+    readonly property rect filmRect: filmBeside(sideSpace)
+    function filmBeside(side) {
+        const a = framed ? Qt.rect(edge, titleBar.height + ring, width - 2 * edge - side, height - titleBar.height - 2 * ring - controls.framedHeight - (Theme.edge ? 0 : 8))
+                         : Qt.rect(0, 0, width - side, height)
+        const s = Player.videoSize
         if (!framed || Theme.edge || !(s.width > 0) || Player.aspect !== "auto") return a
         const r = s.width / s.height
         const w = Math.min(a.width, a.height * r), h = w / r
@@ -45,7 +56,7 @@ Window {
     // ---- controls come and go
     readonly property bool canHide: playerOpen && !framed && Player.playing && !Player.loading
     property bool awake: true            // the pointer moved lately
-    readonly property bool chrome: !canHide || awake || sheetOpen || tracks.opened || playlist.opened || filmMenu.opened || controls.busy || chatPanel.busy || floating.busy || test.active
+    readonly property bool chrome: !canHide || awake || sheetOpen || tracks.opened || playlist.opened || filmMenu.opened || controls.busy || test.active
     function wake() { awake = true; sleep.restart() }
     Timer { id: sleep; interval: 3000; running: win.canHide; onTriggered: win.awake = false }
 
@@ -58,6 +69,14 @@ Window {
     Item {
         id: world
         anchors.fill: parent
+
+        // Push to talk: B, whatever has the focus in here; a text box that is being written in keeps it.
+        property bool talking: false
+        function talk(on) { if (on !== talking) { talking = on; Voice.pushToTalk(on) } }
+        function isB(e) { return e.key === Qt.Key_B || e.nativeScanCode === 48 }   // the key itself, in any alphabet
+        Keys.onPressed: e => { if (isB(e) && !e.isAutoRepeat && Settings.pushToTalk) { talk(true); e.accepted = true } }
+        Keys.onReleased: e => { if (isB(e) && !e.isAutoRepeat && talking) { talk(false); e.accepted = true } }
+        Item { id: resting; focus: true }
 
         HomeArt {
             id: homeArt
@@ -72,12 +91,19 @@ Window {
             id: film
             x: win.filmRect.x; y: win.filmRect.y; width: win.filmRect.width; height: win.filmRect.height
             visible: win.playerOpen
-            clip: win.framed && !Theme.edge
+            clip: win.framed && !Theme.edge || slide.running
             VideoItem {
                 id: video
+                // While the chat slides, the finished picture is only scaled. It is drawn anew, and
+                // sharp, once the film has its place.
+                sliding: slide.running
+                cover: Player.aspect === "fill"
+                // In a room, where one click can bring it: made ready beforehand, or it would stand
+                // still there the first time. The likeliest first: the chat, then full screen.
+                sizesToCome: !Session.active ? [] : [win.filmBeside(0), win.filmBeside(win.sideWidth), Qt.rect(0, 0, Screen.width, Screen.height), Qt.rect(0, 0, Screen.width - win.chatWidth - 48, Screen.height)]
                 // mpv rounds the picture down to whole points, which can leave a black line in the frame:
                 // one point more on every side puts it outside.
-                anchors { fill: parent; margins: film.clip ? -1 / win.dpr : 0 }
+                anchors { fill: parent; margins: win.framed && !Theme.edge ? -1 / win.dpr : 0 }
             }
         }
         FilmFrame { visible: win.framed && win.playerOpen && !Theme.edge; target: film }
@@ -89,7 +115,15 @@ Window {
             sourceComponent: Backdrop { source: win.playerOpen ? video : homeArt.provider }
         }
 
-        // A click on the film: pause; twice: full screen. Moves wake the controls.
+        // Beside the film its own light goes on, soft and dark, and the chat floats on it.
+        Glass {
+            visible: Theme.blur && win.playerOpen && win.dock > 0
+            x: film.width; width: parent.width - x; height: parent.height
+            tint: Theme.bg; strength: .5; radius: 0; borderWidth: 0; shadow: 0; shine: 0
+        }
+
+        // One click on the film only brings the controls: a pause stops it for everybody, so it takes
+        // a button or a key. Twice: full screen. Moves wake the controls.
         MouseArea {
             anchors.fill: parent
             hoverEnabled: true
@@ -97,20 +131,18 @@ Window {
             cursorShape: win.chrome ? Qt.ArrowCursor : Qt.BlankCursor
             property point last
             onPositionChanged: m => { if (Math.abs(m.x - last.x) + Math.abs(m.y - last.y) > 1) { last = Qt.point(m.x, m.y); win.wake() } }
-            onPressed: win.rest()
+            onPressed: { win.rest(); win.wake() }
             onClicked: m => {
                 if (m.button === Qt.RightButton) filmMenu.openAt(m.x, m.y)
                 else if (m.button === Qt.MiddleButton) App.fullscreen = !App.fullscreen
-                else if (win.playerOpen) single.restart()
             }
-            onDoubleClicked: m => { if (m.button === Qt.LeftButton) { single.stop(); App.fullscreen = !App.fullscreen } }
+            onDoubleClicked: m => { if (m.button === Qt.LeftButton) App.fullscreen = !App.fullscreen }
             onWheel: w => { if (win.playerOpen) keys.volumeBy(w.angleDelta.y > 0 ? 5 : -5) }
-            Timer { id: single; interval: Application.styleHints.mouseDoubleClickInterval * .6; onTriggered: Control.toggle() }
         }
 
         Home {
             id: home
-            width: parent.width - (win.sideChat ? win.chatWidth + (Theme.framed ? 20 : 8) : 0); height: parent.height
+            width: parent.width - win.sideSpace; height: parent.height
             fullWidth: parent.width
             visible: opacity > 0
             enabled: !win.playerOpen
@@ -123,24 +155,22 @@ Window {
         // Dark edges so white text and buttons stay readable on any picture.
         Rectangle {
             visible: win.playerOpen && !win.framed
-            width: parent.width; height: 150
+            width: film.width; height: 150
             opacity: win.chrome ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.ms(260) } }
             gradient: Gradient { GradientStop { position: 0; color: "#a8040c12" } GradientStop { position: 1; color: "transparent" } }
         }
         Rectangle {
-            visible: win.playerOpen && !win.framed && (win.cinema || win.floatChat)
+            visible: win.playerOpen && !win.framed
             anchors.bottom: parent.bottom
-            width: parent.width; height: parent.height * .45
+            width: film.width; height: 260
             opacity: win.chrome ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.ms(260) } }
             gradient: Gradient { GradientStop { position: 0; color: "transparent" } GradientStop { position: 1; color: "#99040c12" } }
         }
 
-        Reactions {
-            anchors { right: parent.right; bottom: parent.bottom; rightMargin: (win.sideChat ? win.chatWidth : 0) + 90; bottomMargin: 150 }
-        }
-        FilmStatus { x: film.x + (film.width - (win.sideChat && !win.sideSpace ? win.chatWidth + 20 : 0)) / 2; y: film.y + (win.framed ? 18 : 84) }
+        Reactions { x: film.x; y: film.y; width: film.width; height: Math.min(film.height, win.height - 150 - film.y) }
+        FilmStatus { x: film.x + film.width / 2; y: film.y + (win.framed ? 18 : 84) }
         StatsPanel { x: film.x + 24; y: film.y + (win.framed ? 24 : 84) }
 
         ControlBar {
@@ -148,41 +178,42 @@ Window {
             visible: win.playerOpen
             shown: win.chrome
             framed: win.framed
-            x: win.framed ? (Theme.barFlat ? win.edge - Theme.frameWidth : 28) : win.cinema ? 32 : 20
-            width: parent.width - x - (win.framed ? (Theme.barFlat ? win.edge - Theme.frameWidth : 28) + win.sideSpace
-                                                  : win.cinema ? (win.sideChat ? win.chatWidth + 40 : 32) : win.sideChat ? win.chatWidth + 36 : 20)
+            x: win.framed && Theme.barFlat ? win.edge - Theme.frameWidth : win.gap
+            width: parent.width - 2 * x - win.sideSpace
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: win.framed ? (Theme.edge ? 0 : 22) : win.cinema ? 28 : 20
-            onOpenTracks: item => tracks.openFor(item)
+            anchors.bottomMargin: win.framed ? (Theme.edge ? 0 : 22) : win.gap
+            onOpenTracks: (item, part) => tracks.openFor(item, part)
             onOpenMore: item => filmMenu.openFor(item)
             onOpenPlaylist: item => playlist.openFor(item)
         }
         FloatingChat {
             id: floating
             visible: win.floatChat
-            shown: win.chrome
+            writing: controls.composer.busy
             popupsOnly: win.chatMode === "hidden"
             x: win.framed ? win.filmRect.x + 20 : controls.x
             width: Math.min(560, win.filmRect.width * .5)
-            anchors.bottom: controls.top
-            anchors.bottomMargin: win.framed ? Theme.frameWidth + 28 : 18
+            // Down where the controls are, while those are away.
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: win.framed ? parent.height - win.filmRect.y - win.filmRect.height + 20 : win.chrome ? parent.height - controls.y + 16 : 32
+            Behavior on anchors.bottomMargin { NumberAnimation { duration: Theme.ms(260); easing.type: Easing.OutCubic } }
+            onOpenChat: win.setChatMode("side")
         }
         ChatPanel {
             id: chatPanel
-            visible: x < parent.width
-            x: win.sideChat ? parent.width - width - (Theme.edge && win.framed ? 0 : win.framed ? 28 : 20) : parent.width + 40
-            y: win.framed ? titleBar.height : win.cinema ? 24 : 76
+            visible: win.dock > 0
+            x: parent.width - win.dock * (width + win.gap)
+            y: win.cinema ? win.gap : titleBar.height
             width: win.chatWidth
-            height: parent.height - y - (win.framed ? (Theme.edge ? 0 : 22) : win.cinema ? 28 : 20)
-            opacity: win.cinema && !win.chrome ? 0 : 1
-            Behavior on opacity { NumberAnimation { duration: Theme.ms(260) } }
-            Behavior on x { enabled: win.active; NumberAnimation { duration: Theme.ms(300); easing.type: Easing.OutCubic } }
+            height: parent.height - y - (win.carded && !Theme.edge ? 22 : win.gap)
             onInvite: win.openRoom("host")
         }
 
         TitleBar {
             id: titleBar
-            width: parent.width
+            // In full screen there are no window buttons, and the chat goes up to the top.
+            width: parent.width - (win.cinema ? win.sideSpace : 0)
+            beside: win.carded || win.cinema ? 0 : win.sideSpace
             shown: win.chrome
             onBack: win.browsing = true
             onReturnToFilm: win.browsing = false
@@ -204,17 +235,12 @@ Window {
 
     Keys_ { id: keys; onAskLink: text => dialogs.askLink(text); onShowKeys: dialogs.showKeys(); onLeaveFullscreen: { if (App.fullscreen) App.fullscreen = false } }
 
-    // Push to talk: B while no text field has the focus.
-    Item {
-        id: resting
-        parent: win.contentItem
-        focus: true
-        property bool talking: false
-        function talk(on) { if (on !== talking) { talking = on; Voice.pushToTalk(on) } }
-        Keys.onPressed: e => { if (e.key === Qt.Key_B && !e.isAutoRepeat && Settings.pushToTalk) { talk(true); e.accepted = true } }
-        Keys.onReleased: e => { if (e.key === Qt.Key_B && !e.isAutoRepeat && talking) { talk(false); e.accepted = true } }
-        onActiveFocusChanged: if (!activeFocus) talk(false)   // the release goes to somebody else
-    }
+    // Subtitles move up while the controls are where they belong.
+    Binding { target: Player; property: "subtitleLift"; value: win.playerOpen && !win.framed && win.chrome ? (win.height - controls.y) / Math.max(1, win.filmRect.height) : 0 }
+
+    onActiveFocusItemChanged: world.talk(false)               // the release goes to somebody else
+    // Home's text box is gone once a film is open. Somebody writing in the chat goes on writing.
+    onPlayerOpenChanged: Qt.callLater(() => { if (!keys.typing && !sheetOpen) rest() })
 
     readonly property alias controls: controls
     readonly property alias playlist: playlist
@@ -225,11 +251,12 @@ Window {
     function openRoom(tab) { room.show(tab) }
     function openSettings(page) { settings.show(page ?? "") }
     function writeMessage() {
-        if (chatMode === "hidden") Settings[cinema ? "chatModeFullscreen" : "chatMode"] = cinema ? "float" : "side"
+        if (chatMode === "hidden") setChatMode(cinema ? "float" : "side")
+        if (chatMode === "float") browsing = false            // that chat is part of the film's picture
         wake()
-        Qt.callLater(() => sideChat ? chatPanel.composer.focusInput() : floating.composer.focusInput())
+        Qt.callLater(() => sideChat ? chatPanel.composer.focusInput() : controls.write())
     }
-    onActiveChanged: { if (!active) resting.talk(false); else if (sideChat) Session.chat.markRead() }
+    onActiveChanged: { if (!active) world.talk(false); else if (sideChat) Session.chat.markRead() }
 
     Connections {
         target: Player

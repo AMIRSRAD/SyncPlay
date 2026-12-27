@@ -61,6 +61,7 @@ public:
     void add(const ChatRow& row);
     void reaction(const QString& id, const QString& emoji, bool on, const QString& who, bool mine);
     void fileState(const ChatRow& row); // a transfer ended
+    void forget(const QString& id);     // that line goes on under another id
 
     void removeRoom(); // this room's file; keeps recording afterwards
     void removeAll();

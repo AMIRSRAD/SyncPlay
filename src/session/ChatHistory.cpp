@@ -11,6 +11,7 @@
 #include <QPasswordDigestor>
 #include <QRandomGenerator>
 #include <QSaveFile>
+#include <QSet>
 
 #include "ChatText.h"
 
@@ -190,6 +191,8 @@ void ChatHistory::fileState(const ChatRow& r) {
     write(o);
 }
 
+void ChatHistory::forget(const QString& id) { write({{"d", id}}); }
+
 void ChatHistory::removeRoom() {
     m_waiting.clear();
     ++m_generation; // forget a load that is still under way
@@ -218,6 +221,7 @@ QByteArray ChatHistory::line(const ChatRow& row) { return lineOf(toJson(row)); }
 QList<ChatRow> ChatHistory::parse(const QByteArray& data, int* damaged) {
     QList<ChatRow> rows;
     QHash<QString, qsizetype> byId;
+    QSet<qsizetype> gone;
     int bad = 0;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     for (qsizetype from = 0; from < data.size();) {
@@ -229,6 +233,13 @@ QList<ChatRow> ChatHistory::parse(const QByteArray& data, int* damaged) {
         if (one.isEmpty())
             continue;
         const QJsonObject o = one.size() > kMaxLine ? QJsonObject() : QJsonDocument::fromJson(one).object();
+        if (o.contains("d")) {
+            if (const auto it = byId.constFind(o["d"].toString()); it != byId.cend()) {
+                gone.insert(*it);
+                byId.erase(it);
+            }
+            continue;
+        }
         if (o.contains("r")) { // a reaction to an earlier line
             const auto it = byId.constFind(o["r"].toString());
             const QString emoji = o["e"].toString(), who = ChatText::cleanLine(o["s"].toString(), ChatText::kMaxName);
@@ -308,10 +319,19 @@ QList<ChatRow> ChatHistory::parse(const QByteArray& data, int* damaged) {
         byId.insert(id, rows.size());
         rows.append(std::move(r));
     }
+    if (!gone.isEmpty()) {
+        QList<ChatRow> kept;
+        for (qsizetype i = 0; i < rows.size(); ++i)
+            if (!gone.contains(i))
+                kept.append(std::move(rows[i]));
+        rows = std::move(kept);
+    }
     // A transfer that was under way when the app closed is over.
     for (auto& r : rows) {
-        if (r.kind != ChatRow::File && r.kind != ChatRow::Image)
+        if (r.kind != ChatRow::File && r.kind != ChatRow::Image) {
+            r.state.clear(); // "waiting" was true for the moment it was written
             continue;
+        }
         if (r.state != "done" && r.state != "declined")
             r.state = "failed";
         if (!r.path.isEmpty() && !QFileInfo::exists(r.path)) {

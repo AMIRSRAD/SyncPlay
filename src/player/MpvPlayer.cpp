@@ -457,6 +457,7 @@ void MpvPlayer::Private::load(const Open& o) {
     }
     folderMode = o.paths.size() == 1;
     beginFilm(o.paths[0], o.start);
+    fresh = true;
     setPlaying(true);
     // mpv cannot start a video before the window can draw it. If no window comes (started
     // minimised), the sound starts alone and the picture joins later.
@@ -549,6 +550,9 @@ void MpvPlayer::Private::onLoadHook(quint64 hook) {
             pendingStart = -1;
             if (start < 0.5) start = 0;
             film.start = start;
+            // mpv keeps "track 2" for every file after this one. Fine for the next episode, but in
+            // another film number 2 is something else.
+            if (std::exchange(fresh, false)) { set("aid", QStringLiteral("auto")); set("sid", QStringLiteral("auto")); }
             if (!recovery.active) clock.jump(start);
             set("file-local-options/start", start > 0 ? QVariant(start) : QVariant(QStringLiteral("none")));
             if (film.remote) set("file-local-options/force-media-title", film.title);
@@ -574,6 +578,9 @@ void MpvPlayer::Private::onFileLoaded() {
 
 void MpvPlayer::Private::finishLoading(const QVariantMap& p) {
     film.loaded = true;
+    if (recovery.active) // the reload has only the film's own tracks
+        for (const Film::Added& a : std::as_const(film.added))
+            command({a.audio ? "audio-add" : "sub-add", a.path, a.on ? "select" : "auto"});
     film.duration = std::max(0.0, p["duration"].toDouble());
     recovery.knownDuration = film.duration;
     raw.tracks = p["track-list"].toList();
@@ -625,8 +632,10 @@ void MpvPlayer::Private::onRestart() {
         if (no != filmNo || seeking.active || switching) return;
         const double pos = error >= 0 ? v.toDouble() : film.start;
         raw.timePos = pos;
-        if (recovery.landing && recovery.position > 1 && pos < recovery.position * 0.5) {
-            // The reloaded stream begins at 0:00. Nobody may be told that before the way back.
+        const bool elsewhere = std::exchange(recovery.moved, false) && film.duration > 0 && std::abs(pos - recovery.position) > 1;
+        if (recovery.landing && (elsewhere || (recovery.position > 1 && pos < recovery.position * 0.5))) {
+            // The reloaded stream begins at 0:00, or somebody chose another place while it was
+            // opening. Nobody may be told that before the way there.
             seeking.target = recovery.position;
             seeking.active = true;
             sendSeek(recovery.position, true);
@@ -798,6 +807,9 @@ void MpvPlayer::Private::updatePictureShown() {
 }
 
 void MpvPlayer::Private::updateTracks() {
+    for (Film::Added& a : film.added) // while a stream reloads they are missing, and the last answer counts
+        for (const QVariant& v : std::as_const(raw.tracks))
+            if (const QVariantMap t = v.toMap(); t["external-filename"].toString() == a.path) a.on = t["selected"].toBool();
     bool video = false, moving = false;
     for (const QVariant& v : raw.tracks) {
         const QVariantMap t = v.toMap();
@@ -851,6 +863,7 @@ void MpvPlayer::Private::seek(double time, bool quick) {
     if (recovery.active || recovery.landing || recovery.gaveUp) {
         // The stream is on its way back: come back there instead.
         recovery.position = time;
+        recovery.moved = true;
         if (recovery.sent) pendingStart = time;
         positionMoved(true);
         return;
@@ -889,7 +902,11 @@ void MpvPlayer::Private::sendSeek(double time, bool exact) {
             [this, no = filmNo](int error, const QVariant&) {
                 if (no != filmNo) return;
                 --seeking.sent;
-                if (error < 0 && seeking.sent == 0) landed(); // not seekable: say where we are
+                if (error < 0 && seeking.sent == 0) { landed(); return; } // not seekable: say where we are
+                // Some streams take the command and only write to the log that they cannot do it.
+                QTimer::singleShot(1500, this, [this, no, at = seeking.at] {
+                    if (no == filmNo && film.loaded && seeking.active && seeking.at == at && !seeking.sent && !seeking.seen && !seeking.quick) landed();
+                });
             });
 }
 
@@ -928,6 +945,19 @@ void MpvPlayer::Private::onEof() {
             return;
         }
     }
+    // mpv calls it the end as well when a file cannot be read any further.
+    if (!film.stream && film.moving && total > 0 && pos < total - 5 && !film.endKnown) {
+        if (std::exchange(film.endAsked, true)) return;
+        aside([path = film.path] { return QFileInfo::exists(path); }, [this, no = filmNo, pos, total](bool there) {
+            if (no != filmNo) return;
+            film.endAsked = false;
+            // Some files only claim a wrong length; a few per cent are not worth a word.
+            if (!there || pos < total - std::max(30.0, total * .05)) { brokeOff(pos, there); return; }
+            film.endKnown = true;
+            onEof();
+        });
+        return;
+    }
     const QString repeat = this->repeat();
     const int count = int(raw.playlist.size());
     if (repeat == QLatin1String("one") || (repeat == QLatin1String("all") && count <= 1)) {
@@ -941,6 +971,17 @@ void MpvPlayer::Private::onEof() {
     setEnded(true);
     setPlaying(false);
     positionMoved(true);
+}
+
+// Not the end: the place is kept, and nothing else starts by itself.
+void MpvPlayer::Private::brokeOff(double at, bool there) {
+    if (!playing || ended || seeking.active) return;
+    setPlaying(false);
+    clock.jump(at);
+    positionMoved(true);
+    const QString name = QFileInfo(film.path).fileName();
+    fail(there ? tr("%1 stops here, before its end. The file is not complete; copy or download it again.").arg(name)
+               : tr("%1 cannot be read any more. Is its drive still connected? Your place is kept.").arg(name));
 }
 
 bool MpvPlayer::Private::mayUseFolder() const { return folderMode && !q->m_roomActive && !film.stream; }
@@ -989,6 +1030,8 @@ MpvPlayer::MpvPlayer(QObject* parent) : QObject(parent), d(new Private(this, !g_
     if (!d->mpv) return;
     d->bindSettings();
     connect(this, &MpvPlayer::clearRequested, d.get(), &Private::clearList);
+    // An update may lie somewhere else than the copy that came with the app.
+    connect(App::instance(), &App::ytDlpChanged, d.get(), [this] { if (App::instance()->ytDlpState() == QLatin1String("done")) d->lookForYtDlp([] {}); });
     connect(this, &MpvPlayer::scrubRequested, d.get(), [this](double t) { d->seek(t, true); });
     // The window (and with it the render context) goes before the application object, so this is
     // the moment when mpv may end.

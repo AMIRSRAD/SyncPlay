@@ -30,6 +30,8 @@ your name, volume, subtitle look, recent films and a few other settings.
 - Small pictures above the timeline, chapters, an "Up next" list, repeat, the next episode in the folder.
 - Subtitles with your own look and timing, and a search on OpenSubtitles with your own free key.
 - Picture sliders, HDR tone mapping, `.glsl` shaders, volume up to 130 %, evening out loud and quiet.
+- Speed, picture shape, "Up next", stop, previous and next, 10 seconds back and forward, subtitles, sound track and
+  volume are all on the control bar. In a small window some of them move into the menu behind "More".
 - Media keys, the Windows media panel and buttons on the taskbar.
 
 **Together**
@@ -47,7 +49,8 @@ your name, volume, subtitle look, recent films and a few other settings.
 
 - Six themes: Dark glass, Daylight, Blackout, Theatre, Pop and Hi-fi. The accent colour can follow
   the film, and everything can be made larger or smaller.
-- Chat beside the film, over the film, or hidden.
+- Chat beside the film, which makes room for it in full screen too. Or small: new messages show for a
+  moment, and you write and react on a line above the controls. Or hidden.
 
 ## Watching together
 
@@ -194,12 +197,12 @@ agree.
 | `F`, `F11`, `Esc` | Full screen, leave it |
 | `R` | Open a room, or show it |
 | `Enter`, `T` | Write a message |
-| `C` | Chat beside the film, over it, or hidden |
+| `C` | Chat beside the film, small, or hidden |
 | `V`, `B` | Mute yourself in a call, hold to talk (when switched on) |
 | `Ctrl+O`, `Ctrl+U`, `Ctrl+V` | Open a file, open a link, play a copied link |
 | `Ctrl+,` | Settings |
 
-Mouse on the film: click to pause, double-click for full screen, wheel for volume, right-click for
+Mouse on the film: one click shows the controls and never pauses, double-click for full screen, wheel for volume, right-click for
 the menu.
 
 ## Build from source

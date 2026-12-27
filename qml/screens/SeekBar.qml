@@ -21,7 +21,7 @@ Item {
         id: groove
         anchors.verticalCenter: parent.verticalCenter
         width: parent.width
-        height: area.containsMouse || root.dragging ? 8 : 5
+        height: area.containsMouse || root.dragging ? 7 : 4
         Behavior on height { NumberAnimation { duration: Theme.ms(110) } }
         Rectangle { anchors.fill: parent; radius: height / 2; color: Theme.track }
         Rectangle {
@@ -56,7 +56,9 @@ Item {
         visible: root.usable
         anchors.verticalCenter: parent.verticalCenter
         x: Math.max(0, Math.min(1, root.shownTime / root.total)) * root.width - width / 2
-        width: 16; height: 16; radius: Theme.radiusS < 5 ? 1 : 8
+        width: 16; height: 16; radius: 8
+        opacity: area.containsMouse || root.dragging ? 1 : 0     // at rest only the line
+        Behavior on opacity { NumberAnimation { duration: Theme.ms(110) } }
         color: Theme.dark ? "#ffffff" : Theme.trackOn
         border.width: Theme.dark ? 0 : 3; border.color: "#ffffff"
         scale: root.dragging ? 1.25 : area.containsMouse ? 1.1 : 1

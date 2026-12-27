@@ -73,6 +73,7 @@ struct VideoItem::Private {
     std::shared_ptr<VideoSurface> surface;
     mutable QPointer<FilmProvider> provider;
     bool showing = false;
+    QSize pixels; // what mpv draws
 };
 
 VideoItem::VideoItem(QQuickItem* parent) : QQuickItem(parent), d(new Private) {
@@ -91,6 +92,12 @@ VideoItem::VideoItem(QQuickItem* parent) : QQuickItem(parent), d(new Private) {
         emit showingChanged();
     });
     d->showing = player->pictureShown();
+    m_settled.setSingleShot(true);
+    m_settled.setInterval(500);
+    connect(&m_settled, &QTimer::timeout, this, [this] {
+        if (!m_sizesToCome.isEmpty()) d->surface->rehearseAgain(!MpvPlayer::instance()->playingNow());
+    });
+    connect(player, &MpvPlayer::playingChanged, this, [this] { if (!MpvPlayer::instance()->playingNow()) m_settled.start(); });
     // Created with a parent, the item is in its window before itemChange can reach this class.
     if (window()) d->surface->attach(this, window());
 }
@@ -120,9 +127,21 @@ QSGNode* VideoItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
     const QRectF scene = mapRectToScene(boundingRect());
     const QRectF px(QPointF(std::round(scene.left() * dpr), std::round(scene.top() * dpr)),
                     QPointF(std::round(scene.right() * dpr), std::round(scene.bottom() * dpr)));
-    const QSize pixels = px.size().toSize().expandedTo({2, 2});
-    const QRectF rect = mapRectFromScene(QRectF(px.topLeft() / dpr, px.size() / dpr));
-    node->place(rect, pixels, d->showing);
+    QRectF rect = mapRectFromScene(QRectF(px.topLeft() / dpr, px.size() / dpr));
+    if (m_sliding && d->showing && d->pixels.isValid()) {
+        // The film without its black bars goes to the middle of the item, as large as fits.
+        QRectF film = d->surface->filmRect();
+        if (film.isEmpty()) film = QRectF(QPointF(), d->pixels);
+        const qreal w = rect.width() / film.width(), h = rect.height() / film.height();
+        const qreal k = m_cover ? std::max(w, h) : std::min(w, h);
+        rect = QRectF(rect.center() - film.center() * k, QSizeF(d->pixels) * k);
+    } else {
+        d->pixels = px.size().toSize().expandedTo({2, 2});
+    }
+    std::vector<QSize> coming;
+    for (const QRectF& r : m_sizesToCome) coming.push_back((r.size() * dpr).toSize());
+    d->surface->setSizesToCome(std::move(coming));
+    node->place(rect, d->pixels, d->showing);
     return node;
 }
 

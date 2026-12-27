@@ -104,7 +104,15 @@ Chats are not: the files are readable text, and only the room's code is hidden f
   (`src/platform/vulkan`) says that there is no Vulkan; the app draws with Direct3D 11. If a newer libmpv asks for
   more functions, add them there: `dumpbin /imports:vulkan-1.dll libmpv-2.dll`.
 - **mpv must end before Qt's renderer does**, and its device state must be cleared around every call.
+- **A new size of the film can cost half a second.** Never animate the size mpv draws at; see
+  [02, Drawing a frame](02-media-render-pipeline.md#drawing-a-frame).
+- **Test with real films.** The made-up test films compile far fewer shaders and hid that problem.
 - **Answers from mpv come late** and may belong to the film before. Compare `filmNo` before using one.
+
+### QML
+
+- **`Array.from(text)` cuts emoji in halves**, and they show as question marks. Walk through the text by hand, as
+  `EmojiPicker.qml` does.
 
 ### Windows
 

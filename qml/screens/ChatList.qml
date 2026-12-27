@@ -22,10 +22,12 @@ ListView {
     function reveal(id) {
         const i = Session.chat.indexOf(id)
         if (i < 0) return
-        follow = false; positionViewAtIndex(i, ListView.Center)
+        positionViewAtIndex(i, ListView.Center); settled()
         const it = itemAtIndex(i); if (it) it.flash()
     }
-    onMovementEnded: { follow = atYEnd; if (atYEnd) missed = 0 }
+    // The reader stopped somewhere: at the end new messages scroll in again and count as read.
+    function settled() { follow = atYEnd; if (atYEnd) { missed = 0; if (visible && Application.active) Session.chat.markRead() } }
+    onMovementEnded: settled()
     onContentHeightChanged: if (follow) Qt.callLater(positionViewAtEnd)
     onHeightChanged: if (follow) Qt.callLater(positionViewAtEnd)
     onVisibleChanged: if (visible && follow) toEnd()
@@ -59,7 +61,7 @@ ListView {
         EmojiPicker { id: picker; parent: add; y: -height - 8; x: -60; onPicked: e => { if (acts.target) Session.chat.toggleReaction(acts.target.msgId, e); close() } }
     }
     add: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.ms(180) } }
-    ScrollBar.vertical: Bar {}
+    ScrollBar.vertical: Bar { onPressedChanged: if (pressed) root.follow = false; else root.settled() }
 
     Btn {
         parent: root

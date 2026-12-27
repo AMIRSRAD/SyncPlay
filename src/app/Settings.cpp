@@ -53,7 +53,7 @@ const QHash<QByteArray, Range>& ranges() {
 const QHash<QByteArray, QSet<QString>>& choices() {
     static const QHash<QByteArray, QSet<QString>> c{
         {"chatMode", {"side", "float", "hidden"}},
-        {"chatModeFullscreen", {"side", "float", "hidden"}},
+        {"chatModeFullscreen", {"same", "side", "float", "hidden"}},
         {"repeatMode", {"off", "one", "all"}},
         {"streamQuality", {"best", "2160", "1440", "1080", "720", "480", "audio"}},
         {"videoQuality", {"auto", "high", "fast"}},

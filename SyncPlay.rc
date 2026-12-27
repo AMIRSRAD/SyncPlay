@@ -1,11 +1,11 @@
 #include <winver.h>
-#include "resource.h"
 
 #ifndef SYNCPLAY_VERSION_RC // from CMakeLists.txt: 2,0,0,0
 #define SYNCPLAY_VERSION_RC 0,0,0,0
 #endif
 
-IDI_SYNCPLAY ICON "assets/SyncPlay.ico"
+// By this name Qt finds it for the window, the taskbar and Alt+Tab.
+IDI_ICON1 ICON "assets/SyncPlay.ico"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION SYNCPLAY_VERSION_RC

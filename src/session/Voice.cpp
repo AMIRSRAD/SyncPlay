@@ -257,6 +257,8 @@ struct Voice::Private {
             if (goal == Mode::Call && active) {
                 active = false;
                 alone.stop();
+                // Without a call the words need not stand above the chat for the rest of the evening.
+                QTimer::singleShot(12000, q, [this] { if (!active && !testing) { setProblem({}); emit q->changed(); } });
             }
             if (goal == Mode::Meter)
                 testing = false;
@@ -483,6 +485,8 @@ void Voice::setMuted(bool on) {
 }
 
 void Voice::setTesting(bool on) {
+    if (!on && !d->active)
+        d->setProblem({}); // it was about the test; a call will find out for itself
     if (d->testing == on)
         return;
     d->testing = on;

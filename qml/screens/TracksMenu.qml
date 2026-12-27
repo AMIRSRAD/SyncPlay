@@ -6,10 +6,13 @@ import QtQuick.Controls.Basic
 Popup {
     id: root
     property bool finding: false
+    property string part                 // "subtitles", "sound", or both
+    // What is left for a list between its heading, the timing and the buttons.
+    readonly property real listMax: Math.max(84, Math.min(260, parent.height - 336))
     property Item controls
     parent: Overlay.overlay
     padding: 0; margins: 16; focus: true
-    width: 620; height: Math.min(parent.height - 160, content.implicitHeight + 44)
+    width: part ? 360 : 620; height: Math.min(parent.height - 160, content.implicitHeight + 44)
     enter: Transition { ParallelAnimation { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.ms(140) } NumberAnimation { property: "scale"; from: .97; to: 1; duration: Theme.ms(160); easing.type: Easing.OutCubic } } }
     exit: Transition { NumberAnimation { property: "opacity"; to: 0; duration: Theme.ms(100) } }
     transformOrigin: Popup.Bottom
@@ -17,11 +20,12 @@ Popup {
     onClosed: { finding = false; SubtitleSearch.reset() }
     property real gone: 0                // when it was closed: the same click must not open it again
     onAboutToHide: gone = Date.now()
-    function openFor(item) {
-        if (Date.now() - gone < 250) return
+    function openFor(item, which) {
+        if (Date.now() - gone < 250 && part === (which ?? "")) return
+        part = which ?? ""
         const p = item.mapToItem(Overlay.overlay, item.width / 2, 0)
         const bar = controls
-        x = Math.max(16, Math.min(bar.x + bar.width - width, p.x - width * .7)); y = Qt.binding(() => Math.max(70, bar.y - height - 10))
+        x = Math.max(16, Math.min(bar.x + bar.width - width, p.x - width * (part ? .5 : .7))); y = Qt.binding(() => Math.max(70, bar.y - height - 10))
         open()
     }
     component Choice: ItemDelegate {
@@ -48,17 +52,20 @@ Popup {
                   TapHandler { onDoubleTapped: dl.adjusted(0) } }
             IconBtn { size: 36; iconSize: 15; name: "plus"; label: qsTr("Later"); onClicked: dl.adjusted(dl.value + .1) } }
     }
-    contentItem: Item {
+    contentItem: Flickable {
+        contentHeight: content.implicitHeight + 44; interactive: contentHeight > height + 1
+        clip: interactive; boundsBehavior: Flickable.StopAtBounds
         Row {
             id: content
             x: 22; y: 22; width: parent.width - 44; spacing: 24
             Column {
-                width: (parent.width - 24) * .54
+                visible: root.part !== "sound"
+                width: root.part ? parent.width : (parent.width - 24) * .54
                 Txt { text: root.finding ? qsTr("Find subtitles") : qsTr("Subtitles"); font.pixelSize: 18; font.weight: Font.Bold; bottomPadding: 10; leftPadding: 10 }
                 Column {
                     visible: !root.finding; width: parent.width
                     ListView {
-                        width: parent.width; height: Math.min(contentHeight, 260); clip: true; boundsBehavior: Flickable.StopAtBounds
+                        width: parent.width; height: Math.min(contentHeight, root.listMax); clip: true; boundsBehavior: Flickable.StopAtBounds
                         model: [{ id: 0, label: qsTr("Off") }].concat(Player.subtitleTracks)
                         ScrollBar.vertical: Bar {}
                         delegate: Choice { required property var modelData; width: ListView.view.width; text: modelData.label; on: Settings.subtitlesOn ? Player.subtitleTrack === modelData.id : modelData.id === 0
@@ -71,13 +78,14 @@ Popup {
                 }
                 Loader { active: root.finding; visible: active; width: parent.width; sourceComponent: SubtitleFinder { onDone: root.finding = false } }
             }
-            Rectangle { width: 1; height: Math.max(parent.children[0].height, parent.children[2].height); color: Theme.line }
+            Rectangle { visible: !root.part; width: 1; height: Math.max(parent.children[0].height, parent.children[2].height); color: Theme.line }
             Column {
-                width: (parent.width - 24) * .46 - 26
+                visible: root.part !== "subtitles"
+                width: root.part ? parent.width : (parent.width - 24) * .46 - 26
                 Txt { text: qsTr("Sound"); font.pixelSize: 18; font.weight: Font.Bold; bottomPadding: 10; leftPadding: 10 }
                 ListView {
                     visible: Player.audioTracks.length > 0
-                    width: parent.width; height: visible ? Math.min(contentHeight, 260) : 0; clip: true; boundsBehavior: Flickable.StopAtBounds
+                    width: parent.width; height: visible ? Math.min(contentHeight, root.listMax) : 0; clip: true; boundsBehavior: Flickable.StopAtBounds
                     model: [{ id: 0, label: qsTr("Off") }].concat(Player.audioTracks)
                     ScrollBar.vertical: Bar {}
                     delegate: Choice { required property var modelData; width: ListView.view.width; text: modelData.label; on: Player.audioTrack === modelData.id; onClicked: Player.audioTrack = modelData.id }

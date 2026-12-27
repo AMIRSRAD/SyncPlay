@@ -6,7 +6,7 @@ Column {
     Component.onDestruction: Voice.testing = false
     Head { text: qsTr("Microphone"); topPadding: 0 }
     Line { line: false; title: qsTr("Device")
-           Pick { width: 290; options: [{ id: "", text: qsTr("Windows default") }].concat(Voice.microphones.map(m => ({ id: m.id, text: m.label }))); current: Settings.microphone; onPicked: id => Settings.microphone = id } }
+           Pick { width: 290; options: Voice.microphones.map(m => ({ id: m.id, text: m.label })); current: Settings.microphone; onPicked: id => Settings.microphone = id } }
     Line { title: qsTr("Test"); detail: qsTr("Say something. The bar should move.")
            Rectangle { width: 230; height: 10; radius: 5; color: Theme.track; anchors.verticalCenter: parent.verticalCenter
                        Rectangle { height: 10; radius: 5; color: Voice.level > Settings.voiceThreshold ? Theme.trackOn : Theme.ink3; width: parent.width * Math.min(1, Voice.level); Behavior on width { NumberAnimation { duration: 60 } } }

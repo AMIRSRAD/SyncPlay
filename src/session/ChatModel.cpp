@@ -717,7 +717,7 @@ void ChatModel::receive(const ChatLink::Message& m) {
         if (parts.size() >= 5) {
             r.kind = ChatRow::File;
             r.legacy = true;
-            r.id = QStringLiteral("old-%1").arg(++d->counter);
+            r.id = "old-" + newId();
             r.sender = ChatText::cleanLine(parts[1], ChatText::kMaxName, tr("Guest"));
             QString name = parts[2];
             name = name.mid(qMax(name.lastIndexOf(u'/'), name.lastIndexOf(u'\\')) + 1);
@@ -740,12 +740,12 @@ void ChatModel::receive(const ChatLink::Message& m) {
     r.sender = ChatText::cleanLine(sender, ChatText::kMaxName, tr("Guest"));
     r.text = ChatText::clean(text);
     r.legacy = m.id.isEmpty();
-    r.id = r.legacy ? QStringLiteral("old-%1").arg(++d->counter) : m.id.left(64);
+    r.id = r.legacy ? "old-" + newId() : m.id.left(64);
     if (const int known = d->rowOfId(r.id); known >= 0) {
         // Seen before: a repeat. The same id from somebody else is not theirs to use.
         if (d->rows[known].sender == r.sender && !d->rows[known].self && d->rows[known].kind != ChatRow::File)
             return;
-        r.id = QStringLiteral("old-%1").arg(++d->counter);
+        r.id = "old-" + newId();
         r.legacy = true;
     }
     if (!m.replyId.isEmpty() || !m.replyText.isEmpty()) {
@@ -773,6 +773,7 @@ void ChatModel::receive(const ChatLink::Message& m) {
             if (f.kind != ChatRow::File || f.outgoing || f.state != u"offered" || plainName(f.sender) != plainName(r.sender))
                 return;
             d->byId.remove(f.id);
+            if (d->history) d->history->forget(f.id);
             f.kind = ChatRow::Image;
             f.id = r.id;
             f.pid = r.pid;
@@ -1137,6 +1138,7 @@ void ChatModel::retryFile(const QString& msgId) {
     ChatRow& r = d->rows[row];
     d->byShare.remove(r.share);
     d->byId.remove(r.id);
+    if (d->history) d->history->forget(r.id);
     d->setShare(row, share);
     r.id = r.kind == ChatRow::Image ? newId() : share; // others already know the old one as failed
     d->byId.insert(r.id, d->first + row);

@@ -21,7 +21,7 @@ QSGNode* VideoItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
     if (s != d->size) {
         d->size = s;
         QImage img(s, QImage::Format_RGB32); img.fill(Qt::black);
-        QSvgRenderer svg(QStringLiteral(":/qt/qml/SyncPlay/qml/art/scene.svg"));
+        QSvgRenderer svg(QStringLiteral(SYNCPLAY_SOURCE_DIR "/tests/ui_demo/art/scene.svg"));
         QPainter p(&img); p.setRenderHint(QPainter::Antialiasing);
         const double k = std::max(s.width() / 1440.0, s.height() / 900.0); const QSizeF f(1440 * k, 900 * k);
         svg.render(&p, QRectF((s.width() - f.width()) / 2, (s.height() - f.height()) / 2, f.width(), f.height())); p.end();

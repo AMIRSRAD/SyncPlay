@@ -65,7 +65,7 @@ foreach (f ${QML_FILES})
 endforeach ()
 set_source_files_properties(qml/theme/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 file(GLOB QML_RESOURCES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS
-        qml/icons/*.svg qml/art/* qml/fonts/*.ttf assets/SyncPlay.png)
+        qml/fonts/*.ttf assets/SyncPlay.png assets/Mark.png)
 qt_add_qml_module(SyncPlay URI SyncPlay VERSION 2.0 RESOURCE_PREFIX /qt/qml
         QML_FILES ${QML_FILES} RESOURCES ${QML_RESOURCES} NO_PLUGIN)
 

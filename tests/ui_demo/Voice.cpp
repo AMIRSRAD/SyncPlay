@@ -23,4 +23,4 @@ bool Voice::testing() const { return {}; }
 void Voice::setTesting(bool on)  { called(__func__); }
 void Voice::start() { called(__func__); d->on = true; emit changed(); }
 void Voice::stop() { called(__func__); d->on = false; emit changed(); }
-void Voice::pushToTalk(bool held)  { called(__func__); }
+void Voice::pushToTalk(bool held)  { called(held ? "pushToTalk 1" : "pushToTalk 0"); }

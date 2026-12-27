@@ -1007,6 +1007,11 @@ void SyncSession::onStateV2(const json& j) {
             return; // setLocalBuffering(false) catches up in one seek when the cache refills
         m_appliedPauseTime = -1.0;
         const bool wasPlaying = m_player->isPlaying();
+        if (OverHereToo(*m_player, position)) {
+            if (asked)
+                m_allowImmediateSeekUntil = {};
+            return;
+        }
         if (!wasPlaying)
             m_player->play();
         if (m_player->duration() <= 0.0)
@@ -1051,6 +1056,7 @@ void SyncSession::steerGuest(double now) {
         m_stateBroadcastSuppressed || !m_signalingClient.isJoined() ||
         now - m_lastStateMs > kStateTooOldMs) {
         m_myHead.reset();
+        m_sync.settle(m_hostHead.speed()); // or a line that is down would leave us 3 % too fast
         return;
     }
     m_myHead.sample(m_player->currentTime(), now, m_player->speed());
@@ -1083,8 +1089,11 @@ void SyncSession::setLocalMedia(const std::string& path, const std::string& titl
         sendFileInfoIfReady();
         return;
     }
-    if (m_localFile.hash != hash)
+    if (m_localFile.hash != hash) {
         m_sent.valid = false;
+        releaseHold(false); // that wait was about the other film
+        m_gaveUpOn.clear();
+    }
     m_localFile = {size, duration, hash, true};
     updateFilmOffer();
     setLocalFileInfo(size, duration, hash);

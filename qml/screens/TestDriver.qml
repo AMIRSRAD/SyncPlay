@@ -23,12 +23,14 @@ QtObject {
         for (const p of parts) if (p.startsWith("size=")) { const [w, h] = p.slice(5).split("x"); window.width = w; window.height = h }
         start.start()
     }
-    // at=<seconds>:<what>:<value>   does something later: pause, play, seek, say, react, speed, leave
+    // at=<seconds>:<what>:<value>   does something later: pause, play, seek, say, react, speed, leave, chat, size
     property Component later: Component { Timer {
         property string what; property string arg
         running: true
         onTriggered: what === "pause" ? Control.pause() : what === "play" ? Control.play() : what === "seek" ? Control.seek(Number(arg)) : what === "say" ? Session.chat.send(arg)
-                   : what === "react" ? Session.react(arg) : what === "speed" ? Control.setSpeed(Number(arg)) : what === "leave" ? Session.leave() : what === "watch" ? Session.watchHostFile() : what === "press" ? root.press(arg) : console.log("report: unknown", what)
+                   : what === "react" ? Session.react(arg) : what === "speed" ? Control.setSpeed(Number(arg)) : what === "leave" ? Session.leave() : what === "watch" ? Session.watchHostFile() : what === "press" ? root.press(arg)
+                   : what === "size" ? (window.width = Number(arg.split("x")[0]), window.height = Number(arg.split("x")[1]))
+                   : what === "chat" ? (console.log("report: chat now", arg), window.setChatMode(arg)) : console.log("report: unknown", what)
     } }
     property Timer roomReporter: Timer { interval: 200; repeat: true; running: root.parts.includes("roomlog")
         onTriggered: console.log("room", Date.now(), Session.state, Session.code, "people", Session.peopleCount, "pos", Player.position.toFixed(3), Player.playing ? "playing" : "paused", "speed", Player.speed,

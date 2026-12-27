@@ -6,7 +6,6 @@ import QtQuick.Window
 Item {
     id: root
     signal invite
-    readonly property bool busy: composer.busy || hover.hovered
     readonly property alias composer: composer
     readonly property string names: {
         const n = []
@@ -15,7 +14,6 @@ Item {
         return n.length > 1 ? qsTr("%1 and %2").arg(n.slice(0, -1).join(", ")).arg(n[n.length - 1]) : qsTr("Just you so far")
     }
     Repeater { id: people; model: Session.peers; Item { required property string name; required property bool isSelf } }
-    HoverHandler { id: hover }
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: w => w.accepted = true }
     Glass { anchors.fill: parent; tint: Theme.chat }
 
@@ -42,7 +40,7 @@ Item {
             CallButton { ink: Theme.chatInk }
             IconBtn { visible: Voice.active; name: "hangup"; label: qsTr("Leave the call"); ink: Theme.danger; onClicked: Voice.stop() }
             IconBtn { name: "close"; iconSize: 17; label: qsTr("Hide the chat"); keys: "C"; ink: Theme.chatInk
-                      onClicked: { const w = root.Window.window; Settings[w.cinema ? "chatModeFullscreen" : "chatMode"] = "hidden" } }
+                      onClicked: root.Window.window.setChatMode("hidden") }
         }
         Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: Theme.borderWidth; rightMargin: Theme.borderWidth } height: 1; color: Theme.line }
     }
@@ -66,7 +64,8 @@ Item {
         Txt { text: qsTr("Invite someone and everything you play here stays in step with them."); color: Theme.chatInk2; font.pixelSize: 15; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter; width: parent.width; lineHeight: 1.25 }
         Btn { text: qsTr("Copy invite"); symbol: "copy"; kind: "primary"; size: 46; anchors.horizontalCenter: parent.horizontalCenter; onClicked: Session.copyInvite() }
     }
-    Typing { id: typing; anchors { left: parent.left; right: parent.right; bottom: quick.top; leftMargin: 20; rightMargin: 20 } }
-    EmojiRow { id: quick; visible: Session.peopleCount > 1; height: visible ? 46 : 0; anchors { left: parent.left; right: parent.right; bottom: composer.top; leftMargin: 14; rightMargin: 14 } }
-    Composer { id: composer; anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 14 } }
+    Typing { id: typing; anchors { left: parent.left; right: parent.right; bottom: quick.top; bottomMargin: 2; leftMargin: 20; rightMargin: 20 } }
+    EmojiRow { id: quick; visible: Session.peopleCount > 1; height: visible ? 48 : 0; anchors { left: parent.left; right: parent.right; bottom: composer.top; leftMargin: 10; rightMargin: 10 } }
+    WriteLine { on: composer.busy; anchors { left: parent.left; right: parent.right; top: quick.top; leftMargin: Theme.borderWidth; rightMargin: Theme.borderWidth } }
+    Composer { id: composer; anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 10; rightMargin: 10; bottomMargin: 8 } }
 }

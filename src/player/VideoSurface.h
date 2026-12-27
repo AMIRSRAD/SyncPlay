@@ -66,11 +66,14 @@ public:
     Gpu gpu() const { return m_gpu; }
     void setMediaOpen(bool open);
     void setFilmRect(const QRect& pixels) { std::lock_guard l(m_captureLock); m_filmRect = pixels; }
+    QRect filmRect() const { std::lock_guard l(m_captureLock); return m_filmRect; }
     void setColorWanted(bool on) { m_colorWanted = on; }
     void setFrameSignalWanted(bool on) { m_frameSignal = on; }
     void grab(QSize max, std::function<void(QImage)> done);
     void updateMode();
     void redraw();
+    // `all`: also the sizes that are not one click away; for a moment when nothing moves.
+    void rehearseAgain(bool all) { if (m_mediaOpen) { m_unrehearsed = all ? 99 : 2; redraw(); } }
     // mpv is about to end: gives everything back, also while the window is still drawing.
     void shutdown();
     quint64 drawn() const { return m_drawn; } // film frames that reached the texture
@@ -82,6 +85,7 @@ public:
 
     // --- render thread
     void setNode(FilmNode* node) { m_node = node; }
+    void setSizesToCome(std::vector<QSize> pixels) { std::lock_guard l(m_render); m_coming = std::move(pixels); }
     FilmNode* node() const { return m_node; }
     FilmTexture* texture() const { return m_texture.get(); }
     void ensureContext(QQuickWindow* window);
@@ -105,6 +109,7 @@ private:
     void guiWake();    // GUI thread
     void renderJob();  // render thread
     bool draw(bool force);
+    void rehearse(int count);
     void skip();
     void createContext();
     void releaseContext(); // render thread, or the GUI thread when no render thread is left
@@ -120,15 +125,17 @@ private:
     QQuickWindow* m_ctxWindow = nullptr; // whose device it draws on
     std::unique_ptr<Gpu3d> m_3d;
     std::unique_ptr<FilmTexture> m_texture;
+    std::vector<QSize> m_coming; // sizes the film may be shown at next, the likeliest first
     FilmNode* m_node = nullptr;
 
     std::mutex m_wake; // m_window and m_mode as seen by mpv's threads
     QQuickWindow* m_window = nullptr;
     std::atomic<int> m_mode{Hidden};
     std::atomic<bool> m_queued{false};
-    std::atomic<bool> m_force{false}, m_mediaOpen{false}, m_needContext{false}, m_threaded{false};
+    std::atomic<bool> m_force{false}, m_mediaOpen{false}, m_firstPicture{false}, m_needContext{false}, m_threaded{false};
     std::atomic<bool> m_swapPending{false}, m_colorWanted{false}, m_frameSignal{false};
     std::atomic<quint64> m_drawn{0};
+    std::atomic<int> m_unrehearsed{0}; // how many of m_coming still have to be made ready
     std::atomic<int> m_renderUs{0}, m_gpuUs{0};
     QPointer<VideoItem> m_item;
     QSet<QObject*> m_others; // other Quick windows

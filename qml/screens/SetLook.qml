@@ -57,9 +57,10 @@ Column {
            Pick { options: [.8, .9, 1, 1.1, 1.25, 1.5].map(v => ({ id: v, text: Math.round(v * 100) + "%" })); current: Settings.uiScale; onPicked: id => Settings.uiScale = id } }
     Toggle { title: qsTr("Less movement"); detail: qsTr("Turns animations off"); on: Settings.reduceMotion; onFlipped: v => Settings.reduceMotion = v }
     Head { text: qsTr("Chat") }
-    Toggle { line: false; visible: !Theme.framed; title: qsTr("Chat floats over the film"); detail: qsTr("Off: the film makes room for it"); on: Settings.chatOverVideo; onFlipped: v => Settings.chatOverVideo = v }
+    Line { line: false; title: qsTr("While you watch"); detail: qsTr("C changes it while you watch")
+           Pick { options: [{ id: "side", text: qsTr("Beside the film") }, { id: "float", text: qsTr("Small, in the control bar") }, { id: "hidden", text: qsTr("Hidden") }]; current: Settings.chatMode; onPicked: id => Settings.chatMode = id } }
     Line { title: qsTr("In full screen")
-           Pick { options: [{ id: "float", text: qsTr("Last messages over the film") }, { id: "side", text: qsTr("Panel on the side") }, { id: "hidden", text: qsTr("Hidden") }]; current: Settings.chatModeFullscreen; onPicked: id => Settings.chatModeFullscreen = id } }
+           Pick { options: [{ id: "same", text: qsTr("The same") }, { id: "side", text: qsTr("Beside the film") }, { id: "float", text: qsTr("Small, in the control bar") }, { id: "hidden", text: qsTr("Hidden") }]; current: Settings.chatModeFullscreen; onPicked: id => Settings.chatModeFullscreen = id } }
     Line { title: qsTr("Text size"); Track { from: 13; to: 24; stepSize: 1; value: Settings.chatTextSize; resetTo: 16; label: qsTr("Text size"); onMoved: Settings.chatTextSize = value } }
     Toggle { title: qsTr("Sound for new messages"); on: Settings.chatSound; onFlipped: v => Settings.chatSound = v }
     Toggle { title: qsTr("Show messages when the chat is hidden"); on: Settings.chatPopups; onFlipped: v => Settings.chatPopups = v }

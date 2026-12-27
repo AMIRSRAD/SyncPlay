@@ -118,6 +118,8 @@ double MpvPlayer::zoom() const { return 1; }
 void MpvPlayer::setZoom(double) {}
 int MpvPlayer::rotation() const { return 0; }
 void MpvPlayer::setRotation(int) {}
+double MpvPlayer::subtitleLift() const { return 0; }
+void MpvPlayer::setSubtitleLift(double) {}
 QColor MpvPlayer::pictureColor() const { return {}; }
 bool MpvPlayer::statsOn() const { return false; }
 void MpvPlayer::setStatsOn(bool) {}

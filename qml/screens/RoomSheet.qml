@@ -38,7 +38,7 @@ Sheet {
         visible: !Session.active && root.tab === "host"
         width: parent.width; topPadding: 22; spacing: 20
         Field { id: hostName; label: qsTr("Your name"); placeholder: qsTr("What friends will see"); text: Settings.nickname; onFinished: Settings.nickname = text.trim(); onAccepted: if (openBtn.enabled) openBtn.clicked() }
-        Btn { id: openBtn; width: parent.width; kind: "primary"; text: qsTr("Open a room"); symbol: "people"; enabled: hostName.text.trim(); busy: Session.state === "starting"; onClicked: Session.host() }
+        Btn { id: openBtn; width: parent.width; kind: "primary"; text: qsTr("Open a room"); symbol: "people"; enabled: hostName.text.trim(); busy: Session.state === "starting"; onClicked: { hostName.finish(); Session.host() } }
         Txt { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 14; color: Theme.ink2; text: qsTr("You get a short code to share. Whoever joins sees the same moment of the film as you.") }
     }
 
@@ -60,7 +60,7 @@ Sheet {
             width: parent.width; kind: "primary"; busy: Session.state === "joining"
             text: busy ? qsTr("Looking for the room") : qsTr("Join")
             enabled: code.text.trim() && joinName.text.trim() && (code.guess?.valid ?? true)
-            onClicked: Session.join(code.text)
+            onClicked: { joinName.finish(); Session.join(code.text) }   // a click does not leave the name box
         }
         Column {
             width: parent.width; visible: Session.nearbyRooms.length > 0; spacing: 8
@@ -72,7 +72,7 @@ Sheet {
                     required property var modelData
                     width: parent.width; height: 68; hoverEnabled: true; focusPolicy: Qt.TabFocus
                     Accessible.name: qsTr("Join %1").arg(modelData.name)
-                    onClicked: Session.joinNearby(modelData.address, code.text)
+                    onClicked: { joinName.finish(); Session.joinNearby(modelData.address, code.text) }
                     background: Rectangle { radius: Theme.radiusM; color: near.hovered ? Theme.fillHover : Theme.fill; Focus { shown: near.visualFocus; radius: Theme.radiusM + 3 } }
                     contentItem: Item {
                         Avatar { id: av; x: 14; anchors.verticalCenter: parent.verticalCenter; size: 40; initial: near.modelData.name.charAt(0); color: "#ffb4a2" }

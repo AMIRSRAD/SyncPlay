@@ -18,6 +18,7 @@
 #include "Settings.h"
 #include "UiScale.h"
 #include "clicks.h"
+#include "../../src/app/LatinKeys.h"
 
 namespace {
 struct FromDisk : QQmlAbstractUrlInterceptor {
@@ -48,6 +49,7 @@ int main(int argc, char** argv) {
     if (engine.rootObjects().isEmpty()) return 1;
     auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
     App::instance()->attachWindow(window);
+    if (!qEnvironmentVariableIsSet("NOLATIN")) new LatinKeys(window);
     if (App::instance()->testMode()) {   // off-screen, no focus, no taskbar button
         window->setFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus | Qt::WindowTransparentForInput);
         window->setPosition(-8000, 100);

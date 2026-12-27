@@ -23,6 +23,10 @@ Item {
         window: "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
         chat: "M4 5h16v11H10l-4.5 4v-4H4z",
         send: "M4 12 20 4l-5 16-3.5-6.5z",
+        stop: "M6.5 6.5h11v11h-11z",
+        shape: "M3.5 6h17v12h-17zM7 12.500V9.500h3M17 11.500v3h-3",
+        note: "M9 17.500V6l10-2v11.500M9 17.500a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0M19 15.500a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0",
+        edit: "M4 20 L4.9 15.9 L16.2 4.6 A1.9 1.9 0 0 1 19.4 7.8 L8.1 19.1 Z M14 6.8 L17.2 10",
         smile: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5v.01M15 9.5v.01",
         plus: "M12 5v14M5 12h14",
         reply: "M10 6 4 11.5l6 5.5v-3.5c5 0 8 1.500 10 4.5-.5-6-4-9.5-10-9.5z",
@@ -75,7 +79,7 @@ Item {
         ShapePath {
             strokeColor: root.color
             strokeWidth: root.weight
-            fillColor: ["play", "send", "next", "previous"].includes(root.name) ? root.color : "transparent"
+            fillColor: ["play", "send", "next", "previous", "stop"].includes(root.name) ? root.color : "transparent"
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
             PathSvg { path: root.paths[root.name] ?? "" }

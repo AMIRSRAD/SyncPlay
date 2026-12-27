@@ -14,6 +14,8 @@ void SyncManager::applyState(const SyncState& s, bool allowImmediateSeek) {
     if (!m_player)
         return;
 
+    if (s.playing && OverHereToo(*m_player, s.time))
+        return;
     if (s.playing && !m_player->isPlaying())
         m_player->play();
     else if (!s.playing && m_player->isPlaying())
@@ -67,6 +69,11 @@ void SyncManager::resetCorrection() {
     m_measureLanding = false;
     m_starting = true;
     m_movingSinceMs = 0.0;
+}
+
+void SyncManager::settle(double speed) {
+    if (std::exchange(m_correcting, false))
+        setPlayerSpeed(speed);
 }
 
 void SyncManager::setPlayerSpeed(double speed) {

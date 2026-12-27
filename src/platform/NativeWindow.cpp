@@ -222,7 +222,18 @@ void NativeWindow::rememberPlace() {
     if (!m_place.maximised) {
         GetWindowRect(m_hwnd, &m_place.normal);
         m_place.dpi = int(GetDpiForWindow(m_hwnd));
+        return;
     }
+    // Win+Shift+arrow takes a maximised window to the next screen without making it normal first.
+    const auto screenOf = [](HMONITOR m) {
+        MONITORINFO info{sizeof(info)};
+        GetMonitorInfoW(m, &info);
+        return info.rcWork;
+    };
+    const HMONITOR here = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+    const HMONITOR before = MonitorFromRect(&m_place.normal, MONITOR_DEFAULTTONEAREST);
+    if (here != before)
+        m_place = WindowMath::moved(m_place, {screenOf(before), m_place.dpi}, {screenOf(here), int(GetDpiForWindow(m_hwnd))});
 }
 
 void NativeWindow::saveState() {

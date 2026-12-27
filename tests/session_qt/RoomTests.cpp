@@ -167,6 +167,15 @@ CASE(room_streams) {
     CHECK(pump(3000, [&] { return std::abs(nima.film.currentTime() - 3000) < 2; }));
 }
 
+// The link was open before there was a room: whoever joins gets it all the same.
+CASE(room_stream_before) {
+    filmLoaded("https://example.com/live.m3u8", "Live", 600, true);
+    const int port = openRoom();
+    Friend nima("Nima");
+    nima.join(port, wireCode());
+    CHECK(pump(5000, [&] { return nima.links == QStringList{"https://example.com/live.m3u8"}; }));
+}
+
 CASE(room_guest) {
     Friend sara("Sara");
     const int port = freePort();
@@ -260,7 +269,7 @@ CASE(room_old_app) {
     old.say(R"({"type":"chat","sender":"Ali","text":"with a name","id":"abc"})");
     CHECK(pump(3000, [] { return chatTexts().contains("with a name"); }));
     old.say(R"({"type":"chat","text":"FILE|Ali|song.mp3|C:\\Users\\ali\\song.mp3|123"})");
-    CHECK(pump(3000, [] { return me().chat()->indexOf("old-2") > 0 || me().chat()->indexOf("old-1") > 0; }));
+    CHECK(pump(3000, [] { return me().chat()->at(me().chat()->rowCount() - 1)["fileName"].toString() == "song.mp3"; }));
     old.say(R"({"type":"chat","text":5})");
     old.say(R"({"type":"chat"})");
     old.say(R"({"type":"reaction","emoji":"<img src=x>"})");
@@ -1135,8 +1144,24 @@ CASE(room2_as_guest) {
     SAME(told().toasts.size(), qsizetype(1));
     CHECK(told().toasts[0].startsWith("Sara has locked the controls"));
 
+    // Their speed is for their room only.
+    sara.film.setSpeed(1.5);
+    sara.core.notifyLocalAction();
+    CHECK(pump(3000, [] { return film().speed > 1.4; }));
+
+    // Another room with another film, while hers is still open here.
+    me().leave();
+    SAME(film().speed, settings().speed());
+    Friend kim("Kim");
+    const int second = freePort();
+    kim.host(second);
+    kim.core.setLocalMedia(realFile("other theirs.mkv").toStdString(), "Alien", 300000, 7000, "otherhash");
+    me().join(address(second, kim.core.sessionCode()));
+    CHECK(pump(5000, [] { return me().hostMediaTitle() == u"Alien"; }));
+    CHECK(pump(2000, [] { return me().fileState() == u"different" && me().canWatchHostFile(); }));
+
     // The host closes the film.
-    sara.core.setLocalMedia("", "", 0, 0, "");
+    kim.core.setLocalMedia("", "", 0, 0, "");
     CHECK(pump(3000, [] { return me().fileState() == u"none"; }));
 }
 
@@ -1170,11 +1195,14 @@ CASE(room2_guest_loses_the_line) {
     QStringList states;
     QObject::connect(&me(), &Session::stateChanged, [&] { if (states.isEmpty() || states.last() != me().state()) states.append(me().state()); });
     const auto lines = chatTexts();
+    nima.core.setLocalBuffering(true);
+    CHECK(pump(3000, [] { return personNamed("Nima").buffering; }));
     cable.pull();
     CHECK(pump(8000, [] { return me().state() == u"reconnecting"; }));
     SAME(me().statusText(), QStringLiteral("Reconnecting to Sara"));
     SAME(me().peers()->rowCount(), 3);
     CHECK(personNamed("Nima").away && !personNamed("Me").away);
+    nima.core.setLocalBuffering(false); // he is ready again, and I cannot hear it
     SAME(me().roomName(), QStringLiteral("Sara's room"));
     me().chat()->send("written in a tunnel");
     SAME(me().chat()->at(me().chat()->rowCount() - 1)["fileState"].toString(), QStringLiteral("waiting"));
@@ -1185,6 +1213,7 @@ CASE(room2_guest_loses_the_line) {
     CHECK(pump(20000, [] { return me().state() == u"together" && me().peopleCount() == 3; }));
     CHECK(pump(5000, [&] { return sara.chat.contains("written in a tunnel"); }));
     pump(800);
+    CHECK(!personNamed("Nima").buffering);
     SAME(sara.chat.count("written in a tunnel"), qsizetype(1));
     SAME(me().chat()->at(me().chat()->rowCount() - 1)["fileState"].toString(), QString());
     SAME(chatTexts(), lines + QStringList{"written in a tunnel"}); // no "left" and "joined" for a short drop

@@ -98,6 +98,9 @@ struct MpvPlayer::Private : public QObject {
         QString info;
         bool hasVideo = false, moving = false; // moving: not just a cover picture
         double fps = 0;
+        bool endKnown = false, endAsked = false; // it stops before its length says: looked into, being looked into
+        struct Added { QString path; bool audio, on = true; };
+        QList<Added> added;     // subtitles and sound from other files; a reload forgets them
     } film;
     quint64 openNo = 0; // only the newest wish counts when a folder was slow to read
     quint64 filmNo = 0; // answers that arrive for an older film are dropped
@@ -140,6 +143,7 @@ struct MpvPlayer::Private : public QObject {
     void onRestart();
     void onEndFile(const mpv_event_end_file* e, const QVariantList& list);
     void onEof();
+    void brokeOff(double at, bool there);
     void updateTracks();
     void updateVideoInfo();
     void updateClock();
@@ -153,6 +157,7 @@ struct MpvPlayer::Private : public QObject {
     void fail(const QString& message);
     struct { QString path; double position = 0; } broken; // for retry()
     double pendingStart = -1; // for the next load of film.path
+    bool fresh = false;       // a newly opened film: no track numbers from the one before
     bool pictureOff = false;  // the video track is off because nothing can draw it
     int videoTrack = 0;
     void onSurfaceReady(bool ready);
@@ -183,6 +188,7 @@ struct MpvPlayer::Private : public QObject {
     // --- streams
     struct Recovery {
         bool active = false, sent = false, gaveUp = false, landing = false;
+        bool moved = false; // somebody chose another place meanwhile
         int tries = 0, index = -1;
         double position = 0, knownDuration = 0, cutAt = -1;
         double lastPos = -1;
@@ -214,6 +220,8 @@ struct MpvPlayer::Private : public QObject {
     void applyProxy();
     QString proxy;
     void applyView();
+    double lift = 0;                 // see subtitleLift
+    void placeSubtitles();
     QString aspect = QStringLiteral("auto");
     double zoom = 1;
     int rotation = 0;

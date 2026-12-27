@@ -1262,6 +1262,12 @@ private slots:
         const RECT snapped{-7, 0, 967, 1047};
         QVERIFY(same(place({snapped, 96, false}, {main}), snapped));
 
+        // Maximised and sent to the big screen: the same spot and size to the eye there.
+        const Saved there = moved({{100, 100, 1300, 900}, 96, true}, main, right);
+        QVERIFY(same(there.normal, RECT{2120, 200, 4520, 1800}) && there.dpi == 192 && there.maximised);
+        QVERIFY(same(place(there, {main, right}), there.normal));
+        QVERIFY(same(moved({{2120, 200, 5700, 2090}, 192, true}, right, main).normal, RECT{100, 95, 1890, 1040}));
+
         QCOMPARE(hitTest({300, 30}, 1000, 8, Under::TitleBar), HTCAPTION);
         QCOMPARE(hitTest({300, 30}, 1000, 8, Under::Control), HTCLIENT);
         QCOMPARE(hitTest({900, 30}, 1000, 8, Under::MaxButton), HTMAXBUTTON);

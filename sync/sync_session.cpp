@@ -938,8 +938,12 @@ void SyncSession::onConnectionStateChanged() {
         if (m_localBuffering)
             m_signalingClient.sendRelayBuffering(selfName(), true);
     }
-    if (!m_hostingSession && !m_signalingClient.isConnected())
+    if (!m_hostingSession && !m_signalingClient.isConnected()) {
         m_lastRemoteSeq = 0; // the host may have restarted while we were away
+        for (RosterEntry& e : m_roster) // nobody tells us later that they stopped loading meanwhile
+            e.buffering = false;
+        markRoster();
+    }
     // After an auto-reconnect the guests need fresh state to resync; pushing it
     // on every host-side connect is cheap and idempotent (sendStateNow guards).
     if (m_hostingSession && m_signalingClient.isConnected() && m_signalingClient.isJoined()) {

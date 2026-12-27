@@ -259,6 +259,7 @@ void VideoSurface::detach(VideoItem* item) {
 }
 
 void VideoSurface::setMediaOpen(bool open) {
+    if (open) m_firstPicture = true;
     if (m_mediaOpen.exchange(open) != open) redraw();
 }
 
@@ -412,8 +413,45 @@ bool VideoSurface::drawForScene(QSize size, QQuickWindow* window) {
         ++meter.resizes;
         meter.resizeUs += us;
         if (us > meter.worstResizeUs) meter.worstResizeUs = us;
+        if (us > 30000) qCDebug(lcPlayer) << "slow at the new size" << size << us / 1000 << "ms";
     }
     return drew || resized;
+}
+
+// With many films mpv builds a new scaling program for every size the picture has not had before,
+// and that takes up to half a second in which everything stands still. So the sizes that one click can bring
+// (chat beside the film, full screen) are drawn once, unseen, together with the first picture.
+// Afterwards mpv has them on disk and this takes a few milliseconds.
+void VideoSurface::rehearse(int count) {
+    const QSize now = m_texture->textureSize();
+    std::vector<QSize> done{now};
+    int no = 0;
+    const auto drawTo = [&](ID3D11Texture2D* texture) {
+        mpv_d3d11_fbo target{reinterpret_cast<void*>(texture)};
+        mpv_render_param p[]{{MPV_RENDER_PARAM_D3D11_FBO, &target}, {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &no}, {}};
+        m_3d->dc->ClearState();
+        mpv_render_context_render(m_ctx, p);
+        m_3d->dc->ClearState();
+    };
+    QElapsedTimer t;
+    t.start();
+    for (const QSize& s : m_coming) {
+        if (--count < 0) break;
+        if (s.width() < 64 || s.height() < 64 || s.width() > 8192 || s.height() > 8192) continue;
+        if (std::find(done.begin(), done.end(), s) != done.end()) continue;
+        done.push_back(s);
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = UINT(s.width()); desc.Height = UINT(s.height());
+        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> scrap;
+        if (FAILED(m_3d->device->CreateTexture2D(&desc, nullptr, &scrap))) break;
+        drawTo(scrap.Get());
+    }
+    // The real size last: mpv places subtitles and reports the picture's position by it.
+    if (done.size() > 1) drawTo(reinterpret_cast<ID3D11Texture2D*>(m_texture->rhiTexture()->nativeTexture().object));
+    qCDebug(lcPlayer) << "made ready for" << done.size() - 1 << "more sizes in" << t.elapsed() << "ms";
 }
 
 bool VideoSurface::draw(bool force) {
@@ -442,6 +480,9 @@ bool VideoSurface::draw(bool force) {
     // Everything else repeats what was there: the last frame, or black when there was none yet.
     const bool isNew = (info.flags & MPV_RENDER_FRAME_INFO_PRESENT) && !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW);
     if (isNew) ++m_drawn;
+    if (isNew && m_firstPicture.exchange(false)) m_unrehearsed = 99;
+    if (!m_firstPicture && (info.flags & MPV_RENDER_FRAME_INFO_PRESENT))
+        if (const int n = m_unrehearsed.exchange(0)) rehearse(n);
     capture();
 
     // The GUI is told about every frame only if someone listens; otherwise now and then, for

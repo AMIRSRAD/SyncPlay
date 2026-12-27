@@ -740,6 +740,99 @@ static void streams() {
     SAME(D().refused, 0);
 }
 
+// ---------------------------------------------------------------- things that go wrong halfway
+
+static void mishaps() {
+    Stage s;
+    Failures f;
+    // A download that is not complete: not the end, the place is kept, nothing else starts.
+    const QString part = QDir::toNativeSeparators(QString::fromLocal8Bit(qgetenv("SYNCPLAY_DATA_DIR")) + "/part.mkv");
+    {
+        QFile whole(media("film1080.mkv")), cut(part);
+        CHECK(whole.open(QIODevice::ReadOnly) && cut.open(QIODevice::WriteOnly));
+        cut.write(whole.read(whole.size() / 8));
+    }
+    P()->open(part);
+    CHECK(picture());
+    CLOSE(P()->duration(), 60, 1);
+    P()->setSpeed(4);
+    CHECK(f.any(15000));
+    printf("  cut off: %s\n", qPrintable(f.list.value(0)));
+    CHECK(!P()->ended() && !P()->isPlaying() && P()->hasMedia());
+    CHECK(P()->currentTime() > 2 && P()->currentTime() < 25);
+    P()->setSpeed(1);
+
+    // Track 2 of one film says nothing about another film.
+    P()->open(media("film1080.mkv"));
+    CHECK(picture());
+    P()->setAudioTrack(2);
+    CHECK(waitFor([] { return P()->audioTrack() == 2; }));
+    P()->open(mine("short.mkv"));
+    CHECK(picture());
+    P()->open(media("film1080.mkv"));
+    CHECK(picture());
+    CHECK(waitFor([] { return P()->audioTrack() == 1; }, 2000));
+
+    // Subtitles from a file survive a reload of the stream.
+    BadServer web(QStringLiteral(TEST_CLIPS));
+    D().backoffMs = 100;
+    Count finished(&MpvPlayer::reloadFinished);
+    P()->open(web.url("red.mkv"), 3);
+    CHECK(picture());
+    const auto before = P()->subtitleTracks().size();
+    P()->addSubtitle(mine("side.srt"));
+    CHECK(waitFor([&] { return P()->subtitleTracks().size() == before + 1 && P()->subtitleTrack() > 0; }));
+    const int chosen = P()->subtitleTrack();
+    D().recovery.position = P()->currentTime();
+    D().recover("test", true);
+    CHECK(finished.reached());
+    CHECK(waitFor([&] { return P()->subtitleTracks().size() == before + 1 && P()->subtitleTrack() == chosen; }));
+
+    // Subtitles make room for the controls, and come back.
+    const auto at = [](double want) { return waitFor([&] { return std::abs(prop("sub-pos").toDouble() - want) < .5; }, 2000); };
+    CHECK(at(90));
+    P()->setSubtitleLift(.2);
+    CHECK(at(83));
+    S()->setSubPosition(40); // higher up anyway
+    CHECK(at(40));
+    S()->setSubPosition(90);
+    CHECK(at(83));
+    P()->setSubtitleLift(0);
+    CHECK(at(90));
+
+    // Another place chosen while a page's stream is being fetched again.
+    const QString tools = QString::fromLocal8Bit(qgetenv("SYNCPLAY_DATA_DIR")) + "/tools";
+    QDir().mkpath(tools);
+    CHECK(QFile::copy(FAKE_YTDLP, tools + "/yt-dlp.exe"));
+    P()->open(web.url("watch?v=red.mkv"), 4);
+    CHECK(picture(10000));
+    finished.n = 0;
+    S()->setStreamQuality("480");
+    CHECK(waitFor([] { return D().recovery.sent && D().pendingStart < 0; }));
+    P()->seek(12);
+    CHECK(finished.reached(1, 10000));
+    CHECK(waitFor([] { return !P()->isSeeking(); }));
+    CLOSE(P()->currentTime(), 12.3, 1);
+
+    // A server that cannot jump: the clock must not stand still afterwards.
+    web.ranges = false;
+    web.limit = 491000;
+    web.hold = true;
+    P()->open(web.url("red.mkv"));
+    CHECK(picture());
+    P()->seek(18);
+    CHECK(waitFor([] { return !P()->isSeeking(); }, 6000));
+    CHECK(P()->currentTime() < 17);
+
+    // Digits in the address are not the server's answer.
+    const auto why = PlayerUtil::explainFailure("https://host.example/v/14041.mp4", true, "loading failed",
+                                                {"stream: Failed to open https://host.example/v/14041.mp4.", "ffmpeg: Connection timed out"});
+    CHECK(!why.permanent && why.message.contains("too long"));
+    CHECK(PlayerUtil::explainFailure("https://host.example/v/1.mp4", true, "loading failed", {"ffmpeg: HTTP error 404 Not Found"}).permanent);
+    CHECK(PlayerUtil::explainFailure("https://host.example/v/1.mp4", true, "loading failed", {"curl: https://host.example/v/1.mp4 HTTP error 403"}).permanent);
+    SAME(D().refused, 0);
+}
+
 // ---------------------------------------------------------------- the host's file
 
 struct FakeRemote : RemoteFile {
@@ -1016,7 +1109,7 @@ int main(int argc, char** argv) {
         QCoreApplication app(argc, argv);
         struct Job { QString name; QProcess* p; bool done = false; };
         QList<Job> jobs;
-        for (const char* g : {"soak", "streams", "playing", "screen", "lists", "remote", "previews"}) jobs.append({QLatin1String(g), nullptr});
+        for (const char* g : {"soak", "streams", "mishaps", "playing", "screen", "lists", "remote", "previews"}) jobs.append({QLatin1String(g), nullptr});
         for (const QString& m : kMoments) jobs.append({"leave:" + m, nullptr});
         int failed = 0, busy = 0;
         qsizetype next = 0, left = jobs.size();
@@ -1049,7 +1142,7 @@ int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
     static const QHash<QString, void (*)()> groups{{"playing", playing}, {"screen", screen}, {"lists", lists},
-                                                   {"streams", streams}, {"remote", remote}, {"previews", previews}, {"soak", soak}};
+                                                   {"streams", streams}, {"mishaps", mishaps}, {"remote", remote}, {"previews", previews}, {"soak", soak}};
     if (!groups.contains(group)) { printf("no such group\n"); return 2; }
     groups[group]();
     printf("  %d checks, %d failed\n", g_checks, g_failed);

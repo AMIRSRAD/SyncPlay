@@ -16,11 +16,20 @@ Popup {
         "❤🧡💛💚💙💜🖤🤍💔❣💕💞💓💗💖💘💝💯💢💥💫💦💨💬💤🔥✨🌟⭐🎉🎊🎈🎁🏆🥇",
         "🍿🎬🎥📽🎞📺🎧🎤🎵🎶🎮🍕🍔🍟🌭🍩🍪🎂🍰🍫🍬🍭🍺🍻🥂🍷🍸🍹☕🍵🥤",
         "🐶🐱🐭🐹🐰🦊🐻🐼🐨🐯🦁🐮🐷🐸🐵🐔🐧🐦🦆🦉🐺🐴🦄🐝🦋🐢🐍🐙🐟🐬🐳🦈🌸🌹🌻🌈☀🌙⛅🌧❄🌊🚗🚢✈🚀⛵🏠⏰🚪"]
+    // One by one, by hand: Array.from and spread cut every emoji into its two halves here.
+    readonly property var every: {
+        const s = root.groups.join(""), list = []
+        for (let i = 0; i < s.length; ++i) {
+            const c = s.charCodeAt(i), pair = c >= 0xd800 && c < 0xdc00
+            list.push(s.substr(i, pair ? 2 : 1)); if (pair) ++i
+        }
+        return list
+    }
     contentItem: GridView {
         id: grid
         clip: true; cellWidth: 42; cellHeight: 42; boundsBehavior: Flickable.StopAtBounds
         leftMargin: 6; topMargin: 8; bottomMargin: 8
-        model: root.opened || root.visible ? Array.from(root.groups.join("")) : []
+        model: root.opened || root.visible ? root.every : []
         ScrollBar.vertical: Bar {}
         delegate: AbstractButton {
             id: b

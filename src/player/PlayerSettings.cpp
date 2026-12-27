@@ -142,7 +142,7 @@ void MpvPlayer::Private::applySubtitles() {
     set("sub-outline-size", s->subBorder());
     set("sub-shadow-offset", s->subShadow());
     set("sub-spacing", std::clamp(s->subSpacing(), -10.0, 10.0));
-    set("sub-pos", std::clamp(s->subPosition(), 0.0, 150.0));
+    placeSubtitles();
     set("sub-margin-x", std::max(0, 19 + qRound(s->subMarginX())));
     set("sub-margin-y", std::max(0, 34 + qRound(s->subMarginY())));
     set("sub-align-x", across[std::clamp(s->subAlignX(), 0, 2)]);
@@ -158,6 +158,9 @@ void MpvPlayer::Private::applyShaders() {
 }
 
 void MpvPlayer::Private::applyAudioDevice() {
+    // When the only device goes away mpv plays into nothing, and stays there when it is back.
+    if (!Settings::testMode() && raw.devices.size() > 1)
+        get("current-ao", [this](int error, const QVariant& ao) { if (error >= 0 && ao.toString() == QLatin1String("null")) command({"ao-reload"}); });
     const QString wanted = Settings::instance()->audioDevice();
     // The chosen device may be unplugged. Play on the default one meanwhile; the choice stays
     // and takes effect again when the device comes back.

@@ -15,6 +15,7 @@
 
 #include "App.h"
 #include "CrashDump.h"
+#include "LatinKeys.h"
 #include "Library.h"
 #include "MpvPlayer.h"
 #include "NativeWindow.h"
@@ -114,6 +115,7 @@ int main(int argc, char** argv) {
         step("interface loaded");
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
         App::instance()->attachWindow(window);
+        new LatinKeys(window);
         QObject::connect(window, &QQuickWindow::frameSwapped, &app, [] { step("first frame on screen"); },
                          static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::SingleShotConnection));
         if (!window->isVisible())

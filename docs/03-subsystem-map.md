@@ -156,6 +156,10 @@ Described in [02-media-render-pipeline.md](02-media-render-pipeline.md).
 | `screens/` | everything else: `Home`, `ControlBar`, `SeekBar`, `RoomSheet`, `ChatPanel`, `FloatingChat`, `SettingsSheet` with its pages `Set*.qml`, `Dialogs` ... |
 | `shaders/`, `fonts/`, `art/` | glass and frame shaders; fonts of the themes; pictures |
 
+The chat has three places (`chatMode`): `side` (`ChatPanel`, the film makes room), `float` (`FloatingChat` shows new
+messages, and `ControlBar` has a line to write on) and `hidden`. `Composer` is the message box of both, and
+`Main.qml` keeps the unsent text, so it moves along.
+
 `Keys_.qml` holds all shortcuts except hold-to-talk. The list a user sees with F1 is written separately in
 `Dialogs.qml`, so change both.
 

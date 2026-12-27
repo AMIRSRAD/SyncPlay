@@ -2,6 +2,13 @@
 #include "sync_state.h"
 #include "../core/playback_controller.h"
 
+// Our copy of the film is over and the host is past that place too: their version is longer, or
+// their last word was still on its way. play() would begin the film again.
+inline bool OverHereToo(const PlaybackController& mine, double hostTime) {
+    const double end = mine.duration() - 0.5;
+    return mine.duration() > 1.0 && !mine.isPlaying() && mine.currentTime() >= end && hostTime >= end;
+}
+
 class SyncManager {
 public:
     enum class Role { Host, Guest };
@@ -18,6 +25,8 @@ public:
     bool steer(double target, double mine, double speed, double nowMs);
     // Go to where the host is, allowing for the time the seek itself takes.
     void jump(double target, double speed, double nowMs);
+    // Back to the room's speed: the correction cannot be followed at the moment.
+    void settle(double speed);
     // Forget the correction (after a jump, a pause, a new film).
     void resetCorrection();
 

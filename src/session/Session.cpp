@@ -147,6 +147,7 @@ struct Session::Private : ChatLink {
     bool reloading = false, scrubbing = false, failed = false;
     bool wantHostCopy = false;   // watchHostFile() was asked for and is opening
     QString hostCopyPath;        // what the player calls it once open
+    QString hostCopyFilm;        // and which film of the host that was
     QString sharedLink, offeredLink;
     QString hostFilm;            // to notice that the host opened something else
     QString toldPresence;
@@ -371,6 +372,8 @@ struct Session::Private : ChatLink {
     }
     void started() {
         identify(); // the film that is already open
+        if (hosting() && player().hasMedia() && !player().loading())
+            shareLink(); // a link opened before the room: for everybody who joins
         updatePeople();
         if (!core->sessionActive()) {
             ended();
@@ -404,6 +407,7 @@ struct Session::Private : ChatLink {
     }
     void finish(bool byUser) {
         const bool forGood = byUser && hosting(); // the guests need not wait for me to come back
+        const bool guest = everIn && !(core && core->isHost());
         want = Want::Nothing;
         oldInvite.stop();
         if (core && core->sessionActive())
@@ -432,6 +436,8 @@ struct Session::Private : ChatLink {
         peers.setPeers({});
         updateKnocks();
         stale = true;
+        if (guest)
+            player().setSpeed(settings().speed()); // theirs was for the room only
     }
 
     QString reasonText() const {
@@ -920,8 +926,10 @@ struct Session::Private : ChatLink {
         failed = false;
         reloading = false;
         const QString path = player().path();
-        if (std::exchange(wantHostCopy, false))
+        if (std::exchange(wantHostCopy, false)) {
             hostCopyPath = path;
+            hostCopyFilm = hostFilm;
+        }
         else if (path != hostCopyPath)
             hostCopyPath.clear();
         updateSuppressed();
@@ -1070,10 +1078,10 @@ struct Session::Private : ChatLink {
         const QString film = qs(m.title) + QString::number(m.size);
         if (!hostFilm.isEmpty() && film != hostFilm && m.size > 0) {
             setReady(false); // being ready was about the other film
-            if (!hostCopyPath.isEmpty()) {
-                hostCopyPath.clear();
-            }
+            hostCopyPath.clear();
         }
+        if (m.size > 0 && film != hostCopyFilm)
+            hostCopyPath.clear(); // still open from another room
         if (m.size > 0) hostFilm = film;
         if (m.size != 1) offeredLink.clear(); // no longer a stream
         tellPresence();

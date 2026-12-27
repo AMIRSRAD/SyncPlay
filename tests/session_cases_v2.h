@@ -796,6 +796,57 @@ static void wait_for_all() {
     CHECK(pump(all, 3s, [&] { return b.p.on; }));
 }
 
+// Another film while we wait: guests are never told to wait while the host's film runs.
+static void wait_other_film() {
+    Person<LivePlayer> h("H"), a("A"), b("B");
+    const Sessions all{&h.s, &a.s, &b.s};
+    SyncSession::SessionOptions o;
+    o.waitForEveryone = true;
+    h.s.setOptions(o);
+    openRoom(h.s, port(1));
+    enter(all, a.s, port(1), h.s.sessionCode());
+    enter(all, b.s, port(1), h.s.sessionCode());
+    h.p.play();
+    h.s.notifyLocalAction();
+    a.s.setLocalBuffering(true);
+    CHECK(pump(all, 4s, [&] { return !h.p.on && !b.p.on; }));
+    h.s.setLocalMedia("C:/other.mkv", "Other", 200, 7200, "other");
+    h.p.play();
+    h.s.notifyLocalAction();
+    double apart = 0, since = 0;
+    pump(all, 5s, [&] {
+        since = h.p.on == b.p.on ? 0 : since ? since : ms();
+        apart = std::max(apart, since ? ms() - since : 0);
+        return false;
+    });
+    std::printf("      host and guest apart for %.0f ms at most\n", apart);
+    CHECK(apart < 1200);
+    a.s.setLocalBuffering(false);
+    CHECK(pump(all, 4s, [&] { return h.p.on && b.p.on; }));
+}
+
+// The guest's copy is shorter. Its end is no reason to begin again.
+static void shorter_copy() {
+    Person<LivePlayer> h("H"), a("A");
+    const Sessions all{&h.s, &a.s};
+    openRoom(h.s, port(1));
+    enter(all, a.s, port(1), h.s.sessionCode());
+    h.p.base = 95;
+    h.p.play();
+    h.s.notifyLocalAction();
+    a.p.dur = 98;
+    CHECK(pump(all, 3s, [&] { return a.p.on; }));
+    CHECK(pump(all, 5s, [&] { return a.p.exact() >= 98; }));
+    a.p.on = false; // what the player does at the end
+    a.p.base = 98;
+    const int seeks = a.p.seeks;
+    pump(all, 4s);
+    CHECK(!a.p.on && a.p.seeks == seeks);
+    h.p.seek(50); // back to a part that is there
+    h.s.notifyLocalAction();
+    CHECK(pump(all, 3s, [&] { return a.p.on && a.p.exact() > 49 && a.p.exact() < 56; }));
+}
+
 // Nobody is waited for longer than 30 seconds.
 static void wait_limit() {
     Person<LivePlayer> h("H"), a("A"), b("B");

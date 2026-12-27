@@ -21,9 +21,13 @@ Popup {
     Overlay.modal: Rectangle { color: ["picture", "subs"].includes(root.page) ? "transparent" : Theme.dark ? "#66040c12" : "#55201d18" }
     background: Glass { radius: Math.min(28, Theme.radius + 6); strength: Math.max(.74, Theme.panelAlpha); MouseArea { anchors.fill: parent } }
     contentItem: Item {
+        Flickable {                      // scrolls when the window is low
+            x: 16; width: 216; height: parent.height
+            topMargin: 26; bottomMargin: 16; contentHeight: nav.height
+            clip: true; boundsBehavior: Flickable.StopAtBounds
         Column {
             id: nav
-            x: 16; y: 26; width: 216; spacing: 2
+            width: parent.width; spacing: 2
             Txt { text: qsTr("Settings"); font.pixelSize: 26; font.family: Theme.display; font.weight: Theme.displayWeight; leftPadding: 14; bottomPadding: 14 }
             Repeater {
                 model: root.pages
@@ -40,6 +44,7 @@ Popup {
                     background: Rectangle { radius: Theme.radiusM - 1; color: root.page === tab.modelData.id ? Theme.fill : tab.hovered ? Theme.hover : "transparent"; Focus { shown: tab.visualFocus; radius: Theme.radiusM + 2 } }
                 }
             }
+        }
         }
         Rectangle { x: 248; width: 1; height: parent.height; color: Theme.line }
         IconBtn { anchors { right: parent.right; top: parent.top; margins: 14 } name: "close"; iconSize: 17; label: qsTr("Close"); onClicked: root.close(); z: 2 }

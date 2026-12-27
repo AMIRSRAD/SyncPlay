@@ -381,6 +381,40 @@ CASE(chat_pictures) {
     SAME(r.get(-1, ChatModel::FilmTimeRole).toDouble(), 3492.0);
 }
 
+// One picture is one line, also when it is read again another day.
+CASE(chat_history_lines) {
+    ChatRow file, image, text;
+    file.kind = ChatRow::File; file.id = "p1"; file.sender = "Sara"; file.fileName = "picture-320x200-ab.png"; file.size = 9; file.state = "offered";
+    image = file; image.kind = ChatRow::Image; image.id = "i1"; image.state = "done";
+    text.id = "t1"; text.sender = "Me"; text.self = true; text.text = "from a tunnel"; text.state = "waiting";
+    file.at = image.at = text.at = QDateTime::currentMSecsSinceEpoch();
+    const auto rows = ChatHistory::parse(ChatHistory::line(file) + "{\"d\":\"p1\"}\n" + ChatHistory::line(image) + ChatHistory::line(text));
+    SAME(rows.size(), qsizetype(2));
+    CHECK(rows[0].kind == ChatRow::Image && rows[0].id == "i1");
+    SAME(rows[1].state, QString()); // it went out long ago
+
+    {
+        Room r;
+        r.wire.owners = {{"p1", "a"}};
+        r.chat.openHistory("host:pictures", false);
+        pump(500);
+        r.chat.receiveShare({"p1", "picture-320x200-ab.png", "Sara", {}, 900, 0});
+        SAME(r.kind(-1), QStringLiteral("file"));
+        r.chat.receive({"i1", "a", "Sara", {}, 9, {}, {}, {}, "p1"});
+        SAME(r.kind(-1), QStringLiteral("image"));
+        r.chat.receive({{}, {}, {}, "Old: said by an old app"});
+        r.chat.shutdown(3000);
+    }
+    Room again;
+    again.chat.openHistory("host:pictures", false);
+    CHECK(pump(3000, [&] { return again.chat.rowCount() == 3; })); // the day, the picture, the words
+    SAME(again.kind(1), QStringLiteral("image"));
+    again.chat.receive({{}, {}, {}, "Old: something new"});        // no id either, and not a repeat
+    SAME(again.chat.rowCount(), 4);
+    again.chat.shutdown(3000);
+    QDir(dataDir() + "/chat").removeRecursively();
+}
+
 CASE(chat_history) {
     const qint64 now = QDateTime::currentMSecsSinceEpoch(), day = 86'400'000;
     {

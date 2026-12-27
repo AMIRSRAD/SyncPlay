@@ -66,6 +66,19 @@ RECT place(const Saved& s, const QList<Monitor>& monitors) {
     return r;
 }
 
+Saved moved(const Saved& s, const Monitor& from, const Monitor& to) {
+    const int w = std::min(MulDiv(width(s.normal), to.dpi, s.dpi), width(to.work));
+    const int h = std::min(MulDiv(height(s.normal), to.dpi, s.dpi), height(to.work));
+    const int x = to.work.left + MulDiv(s.normal.left - from.work.left, to.dpi, s.dpi);
+    const int y = to.work.top + MulDiv(s.normal.top - from.work.top, to.dpi, s.dpi);
+    Saved r{{}, to.dpi, s.maximised};
+    r.normal.left = std::clamp(x, int(to.work.left), int(to.work.right) - w);
+    r.normal.top = std::clamp(y, int(to.work.top), int(to.work.bottom) - h);
+    r.normal.right = r.normal.left + w;
+    r.normal.bottom = r.normal.top + h;
+    return r;
+}
+
 int hitTest(POINT p, int clientWidth, int frame, Under under) {
     // Over buttons only a thin strip resizes, so their upper part stays clickable.
     const int top = under == Under::Control || under == Under::MaxButton ? frame / 4 : frame;

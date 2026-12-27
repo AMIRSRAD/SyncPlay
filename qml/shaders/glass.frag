@@ -32,7 +32,9 @@ void main() {
     vec3 col = tint.rgb;
     float a = tint.a;
     if (blurOn > 0.5) {
-        vec3 b = texture(source, clamp((gl_FragCoord.xy - stage.xy) / stage.zw, 0.0, 1.0)).rgb;
+        // Beside the film it goes on as in a mirror, so nothing shows where it ends.
+        vec2 uv = 1.0 - abs(1.0 - abs((gl_FragCoord.xy - stage.xy) / stage.zw));
+        vec3 b = texture(source, clamp(uv, 0.0, 1.0)).rgb;
         float l = dot(b, vec3(0.2126, 0.7152, 0.0722));
         b = mix(vec3(l), b, 1.35);
         col = mix(b, tint.rgb, tint.a);

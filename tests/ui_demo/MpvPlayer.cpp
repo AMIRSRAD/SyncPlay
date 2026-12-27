@@ -82,6 +82,8 @@ void MpvPlayer::setAspect(const QString& a)  { called(__func__); }
 double MpvPlayer::zoom() const { return {}; }
 void MpvPlayer::setZoom(double z)  { called(__func__); }
 int MpvPlayer::rotation() const { return {}; }
+double MpvPlayer::subtitleLift() const { return {}; }
+void MpvPlayer::setSubtitleLift(double) {}
 void MpvPlayer::setRotation(int degrees)  { called(__func__); }
 QColor MpvPlayer::pictureColor() const { return {}; }
 bool MpvPlayer::statsOn() const { return {}; }

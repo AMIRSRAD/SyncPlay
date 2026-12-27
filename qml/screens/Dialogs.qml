@@ -77,7 +77,7 @@ Item {
                     [", .", qsTr("One picture back or forward")], ["Ctrl+U", qsTr("Open a link")], ["[ ]", qsTr("Slower or faster")], ["Ctrl+S", qsTr("Save this picture")], ["A", qsTr("Repeat a part")], ["I", qsTr("Playback details")],
                     ["0 – 9", qsTr("Jump through the film")], ["B", qsTr("Hold to talk, when switched on")],
                     ["Backspace", qsTr("Normal speed")], ["Ctrl+V", qsTr("Play a copied link")], ["Ctrl+,", qsTr("Settings")], ["F11  Esc", qsTr("Full screen on, and off")],
-                    [qsTr("Click"), qsTr("Play or pause")], [qsTr("Twice"), qsTr("Full screen")], [qsTr("Wheel"), qsTr("Volume")], [qsTr("Right"), qsTr("Everything else")]]
+                    [qsTr("Twice"), qsTr("Full screen")], [qsTr("Wheel"), qsTr("Volume")], [qsTr("Right"), qsTr("Everything else")]]
                 Item { required property var modelData; width: (parent.width - 44) / 2; height: 34
                     Rectangle { width: k.width + 18; height: 28; radius: 8; color: Theme.fill; anchors.verticalCenter: parent.verticalCenter; Txt { id: k; anchors.centerIn: parent; text: modelData[0]; font.pixelSize: 13; font.weight: Font.Bold } }
                     Txt { x: 104; width: parent.width - 104; text: modelData[1]; font.pixelSize: 15; anchors.verticalCenter: parent.verticalCenter } }

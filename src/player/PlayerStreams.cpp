@@ -78,6 +78,7 @@ void MpvPlayer::Private::recover(const QString& reason, bool now) {
 void MpvPlayer::Private::reloadNow() {
     if (!recovery.active || !hasMedia) return;
     recovery.sent = true;
+    recovery.moved = false;
     film.loaded = film.restarted = false;
     raw.eof = false;
     raw.pausedForCache = false;

@@ -16,10 +16,10 @@
     {
       "name": "release", "inherits": "base", "displayName": "The development PC",
       "environment": {
-        "SYNCPLAY_QT": "D:/Qt/6.11.3",
-        "SYNCPLAY_MPV": "D:/Qt/mpv-sdk/x",
+        "SYNCPLAY_QT": "D:/Projects/Qt/6.11.3",
+        "SYNCPLAY_MPV": "D:/Projects/Qt/mpv-sdk/x",
         "SYNCPLAY_VCPKG": "C:/vcpkg",
-        "SYNCPLAY_LIBS": "D:/Qt/vcpkg_installed"
+        "SYNCPLAY_LIBS": "D:/Projects/Qt/vcpkg_installed"
       }
     },
     {

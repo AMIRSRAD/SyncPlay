@@ -63,6 +63,8 @@ class MpvPlayer : public QObject, public PlaybackController {
     Q_PROPERTY(QString aspect READ aspect WRITE setAspect NOTIFY viewChanged)  // "auto","16:9","4:3","21:9","fill"
     Q_PROPERTY(double zoom READ zoom WRITE setZoom NOTIFY viewChanged)         // 1 = fit
     Q_PROPERTY(int rotation READ rotation WRITE setRotation NOTIFY viewChanged) // 0/90/180/270
+    // How much of the picture's height the controls cover at the bottom, 0 to 1. Subtitles stay above it.
+    Q_PROPERTY(double subtitleLift READ subtitleLift WRITE setSubtitleLift NOTIFY viewChanged)
 
     // Lively colour of the current picture, for Settings.accentFromVideo and ambient glow.
     Q_PROPERTY(QColor pictureColor READ pictureColor NOTIFY pictureColorChanged)
@@ -135,6 +137,7 @@ public:
     QVariantList audioDevices() const;
     QString aspect() const; void setAspect(const QString& a); double zoom() const; void setZoom(double z);
     int rotation() const; void setRotation(int degrees);
+    double subtitleLift() const; void setSubtitleLift(double share);
     QColor pictureColor() const; bool statsOn() const; void setStatsOn(bool on); QVariantList stats() const;
 
     // Lowers the film while friends talk (0..1). Animated inside.

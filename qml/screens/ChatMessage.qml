@@ -161,13 +161,22 @@ Item {
     Component {
         id: picture
         AbstractButton {
+            id: frame
             readonly property size s: root.model.imageSize ?? Qt.size(0, 0)
             readonly property real k: s.width > 0 ? Math.min(1, body.width / s.width, 300 / s.height) : 1
             implicitWidth: s.width > 0 ? Math.max(90, s.width * k) : 200; implicitHeight: s.width > 0 ? Math.max(60, s.height * k) : 130
-            onClicked: Session.chat.openFile(root.msgId)
-            Accessible.name: qsTr("Picture from %1").arg(root.sender)
+            // Not loaded by itself (a setting, or too large), or it did not arrive.
+            readonly property string todo: ({ offered: qsTr("Show picture"), failed: qsTr("Did not arrive. Try again") })[root.model.fileState] ?? ""
+            onClicked: root.model.fileState === "offered" ? Session.chat.acceptFile(root.msgId)
+                       : root.model.fileState === "failed" ? Session.chat.retryFile(root.msgId) : Session.chat.openFile(root.msgId)
+            Accessible.name: qsTr("Picture from %1").arg(root.sender) + (todo ? ", " + todo : "")
             contentItem: Item {
                 Rectangle { anchors.fill: parent; radius: 14; color: Theme.line; visible: img.status !== AnimatedImage.Ready }
+                Column {
+                    anchors.centerIn: parent; width: parent.width - 16; spacing: 6; visible: !!frame.todo && img.status !== AnimatedImage.Ready
+                    Icon { anchors.horizontalCenter: parent.horizontalCenter; name: root.model.fileState === "failed" ? "repeat" : "image"; size: 22; color: Theme.chatInk2 }
+                    Txt { width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 14; color: Theme.chatInk; text: frame.todo }
+                }
                 Spinner { anchors.centerIn: parent; visible: root.model.fileState === "moving"; size: 26; color: Theme.chatInk2 }
                 AnimatedImage { id: img; anchors.fill: parent; source: root.model.fileUrl ?? ""; asynchronous: true; visible: false; layer.enabled: true; playing: root.visible && Application.active }
                 Rectangle { id: m; anchors.fill: parent; radius: 14; visible: false; layer.enabled: true }
