@@ -526,6 +526,10 @@ static void old_guest() {
     CHECK(pump(all, 5s, [&] { return x.has("share_done"); }));
     CHECK(x.last("share_meta")["size"] == 100000 && x.last("share_chunk")["index"] == x.last("share_meta")["totalChunks"].get<int>() - 1);
     CHECK(x.binaries == 0);
+    // The host closes the room: it hears so too, and need not try again and again.
+    CHECK(!x.has("join_error"));
+    h.s.endSession();
+    CHECK(pump(all, 2s, [&] { return x.last("join_error").value("reason", "") == "closed" && x.ws->isClosed(); }));
 }
 
 // Rooms on this network: found, knocked at, let in, sent away.

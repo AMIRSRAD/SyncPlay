@@ -19,6 +19,7 @@ constexpr double kDuck = 0.35;           // the film under a friend's voice, abo
 constexpr int kDuckHoldMs = 1200;        // and up again only after a real pause
 constexpr int kKeyTailMs = 200;          // people let go of the key before the last sound is out
 constexpr int kAloneMs = 15000;          // a dropped connection may come back this long
+constexpr int kNoAnswerMs = 10000;       // then we say that some friends cannot answer at all
 constexpr size_t kMaxWaiting = 25;       // half a second of packets
 
 // mpv calls a device "wasapi/{guid}"; Windows calls the same one "{0.0.0.00000000}.{guid}".
@@ -55,7 +56,8 @@ struct Voice::Private {
     Mode running = Mode::Off;
     bool working = false;        // the pool is starting or stopping the engine
 
-    QTimer tick, keyTail, alone;
+    QTimer tick, keyTail, alone, unanswered;
+    bool answered = false;       // by the 1.x peer, or we have said that nobody does
     int ticks = 0;
     double level = 0.0;
     bool talking = false;
@@ -164,9 +166,12 @@ struct Voice::Private {
             return;
         if (peers == Peers::Group)
             world.sendCall(true, mute);
-        else if (peers == Peers::Legacy && !announced)
+        else if (peers == Peers::Legacy && !announced) {
             world.sendLegacyCall(true);
-        else if (peers == Peers::None)
+            // The Android app speaks as 1.x does but has no calls, and nothing tells the two apart.
+            if (!answered && !legacyCalling)
+                unanswered.start(kNoAnswerMs);
+        } else if (peers == Peers::None)
             return;
         announced = true;
         toldMuted = mute;
@@ -304,6 +309,7 @@ struct Voice::Private {
             legacyCalling = false; // 1.x ends its side too and does not say so
         announced = false;
         alone.stop();
+        unanswered.stop();
         keyTail.stop();
         held = false;
         apply();
@@ -405,9 +411,17 @@ Voice::Voice(VoiceWorld world, QObject* parent) : QObject(parent), d(new Private
     d->tick.setTimerType(Qt::CoarseTimer);
     d->keyTail.setSingleShot(true);
     d->alone.setSingleShot(true);
+    d->unanswered.setSingleShot(true);
     connect(&d->tick, &QTimer::timeout, this, [this] { d->onTick(); });
     connect(&d->keyTail, &QTimer::timeout, this, [this] { d->held = false; d->muteChanged(); });
     connect(&d->alone, &QTimer::timeout, this, [this] { d->end(tr("The call ended because nobody else is here.")); });
+
+    connect(&d->unanswered, &QTimer::timeout, this, [this] {
+        if (!d->active || d->answered || d->peers != Private::Peers::Legacy)
+            return;
+        d->answered = true; // once in a call is enough
+        d->world.toast(tr("No answer yet. The Android app can't make voice calls."), QStringLiteral("info"));
+    });
 
     const Settings* s = Settings::instance();
     const auto options = [this] {
@@ -450,12 +464,15 @@ void Voice::receive(const QString& pid, const QByteArray& frame) {
 }
 
 void Voice::receiveLegacy(const QByteArray& pcm) {
-    if (d->active && d->peers == Private::Peers::Legacy)
+    if (d->active && d->peers == Private::Peers::Legacy) {
+        d->answered = true;
         d->engine.pushPcm({}, std::vector<uint8_t>(pcm.begin(), pcm.end()));
+    }
 }
 
 void Voice::legacyCall(bool on) {
     d->legacyCalling = on;
+    d->answered = d->answered || on;
     // 1.x has one call for both ends: when one hangs up, it is over.
     if (!on && d->active && d->peers == Private::Peers::Legacy)
         d->end(tr("Your friend ended the call."));
@@ -503,6 +520,7 @@ void Voice::start() {
         return;
     }
     d->active = true;
+    d->answered = d->legacyCalling;
     d->announced = false;
     d->someoneCalling = false;
     d->connectEngine();

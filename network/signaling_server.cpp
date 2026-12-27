@@ -302,16 +302,13 @@ bool SignalingServer::start(uint16_t port) {
     return m_port > 0;
 }
 
-// The host closes the room on purpose. Without this a 2.x guest would wait for the host to come
-// back; a 1.x guest does not know the reason and goes on trying, as it always did.
+// The host closes the room on purpose. Without this a guest would wait for the host to come back.
+// 1.x and Android stop too: they take any reason they do not know as a refusal.
 void SignalingServer::sayGoodbye() {
     for (const auto& entry : m_sessions) {
         const auto guests = entry.second->guests; // closing changes the list
-        for (const auto& guest : guests) {
-            const auto peer = m_peers.find(guest.get());
-            if (peer != m_peers.end() && peer->second.v2)
-                refuse(guest, "closed");
-        }
+        for (const auto& guest : guests)
+            refuse(guest, "closed");
     }
 }
 

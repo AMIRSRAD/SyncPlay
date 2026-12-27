@@ -209,6 +209,26 @@ static void testLegacy() {
     CHECK(sara.voice->available());
 }
 
+// The Android app looks like 1.x and never answers.
+static void testNoAnswer() {
+    std::printf("== a call that nobody answers\n");
+    Room one, two, three;
+    Person sara(one, "sara"), phone(one, "phone", false);
+    Person nima(two, "nima"), old(two, "old", false);
+    Person mina(three, "mina"), other(three, "other", false);
+    for (Room* r : {&one, &two, &three}) r->changed();
+    for (Person* p : {&sara, &nima, &mina}) p->voice->start();
+    CHECK(until([&] { return !sara.calls.empty() && !nima.calls.empty() && !mina.calls.empty(); }));
+    nima.voice->legacyCall(true); // answered
+    mina.voice->stop();           // given up
+    wait(8000);
+    CHECK(sara.toasts.isEmpty());
+    CHECK(until([&] { return sara.toasts.size() == 1; }, 4000) && sara.voice->active());
+    std::printf("  \"%s\"\n", qPrintable(sara.toasts.value(0)));
+    wait(500);
+    CHECK(nima.toasts.isEmpty() && mina.toasts.isEmpty() && sara.toasts.size() == 1);
+}
+
 static void testPushToTalk() {
     std::printf("== push to talk\n");
     Room room;
@@ -443,6 +463,7 @@ int main(int argc, char** argv) {
     t.start();
     testGroup();
     testLegacy();
+    testNoAnswer();
     testPushToTalk();
     testMeter();
     testStorm();

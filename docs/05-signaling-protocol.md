@@ -266,9 +266,10 @@ message it relays**; whatever the sender wrote there is overwritten. Trust it, n
 
 New reasons in `join_error`: `waiting` (the knock was passed on, stay connected), `declined`,
 `removed` (by the host; that `pid` cannot come back, and the room gets a new code at once), `room_full` (64 guests), `closed` (the host has
-closed the room for good; sent to 2.x guests only, who then stop reconnecting). `removed` and `closed` can
+closed the room for good; sent to 1.x guests too. Stop reconnecting). `removed` and `closed` can
 also come in the middle of a stay, just before the connection ends. Without `closed` a guest keeps trying,
-because the host may only have lost the connection or restarted. 1.x guests always do.
+because the host may only have lost the connection or restarted. 1.3.2 stops as well, with "The host refused
+the connection."
 
 `let_in {code}` tells a guest the room's code: after an answered knock, or when the host has changed
 the code. Use it for reconnecting. `leave {}` before closing means "on purpose"; without it a 2.x
@@ -442,6 +443,9 @@ optional, and each part can be added by itself.
 - `state` every 1 s instead of every 1.5 s while playing.
 - A pause when the host waits for somebody or a countdown runs. It is an ordinary `state`.
 - No encryption, no internet road, no voice with 2.x peers when more than two people are in the room.
+- `join_error` with the reason `closed` when the host closes the room. Any reason a client does not know means: stop.
+- When nobody answers a 1.x call for 10 s, 2.x says that the Android app can't make voice calls. Nothing on the wire
+  tells an Android app from 1.x for Windows.
 - It has a `pid` and a place in everybody's list, and its actions are shown with its name.
 
 - After the host has removed somebody or pressed "New code", the old code is dead. 2.x guests get the new one in

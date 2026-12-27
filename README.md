@@ -86,7 +86,7 @@ to 64 guests.
 | Joining | with an address: on the same network, or through a port opened on the router | with only the code over the internet; rooms found on the network |
 | Film | play, pause, jump, speed; the same web link for all | exact timing, countdown, waiting for everyone, watching the host's file |
 | Chat | text, floating emoji, files | replies, reactions to messages, seeing who is typing |
-| Voice | only when exactly two people are in the room | for everybody in the room |
+| Voice | only with 1.3.x, and when exactly two people are in the room | for everybody in the room |
 | Encryption | none | always |
 
 - **You open the room with 2.0:** press **Link for Android or SyncPlay 1** in the room and send that
