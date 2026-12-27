@@ -50,7 +50,8 @@ your name, volume, subtitle look, recent films and a few other settings.
 - Six themes: Dark glass, Daylight, Blackout, Theatre, Pop and Hi-fi. The accent colour can follow
   the film, and everything can be made larger or smaller.
 - Chat beside the film, which makes room for it in full screen too. Or small: new messages show for a
-  moment, and you write and react on a line above the controls. Or hidden.
+  moment, and a small bar to write and react stays when the controls go. To get the controls, move the
+  mouse to the bottom edge, rest on the arrow, or click the film. Or hidden.
 
 ## Watching together
 

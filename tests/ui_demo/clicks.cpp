@@ -90,6 +90,7 @@ int runClicks(QQuickWindow* w) {
         const QPoint at = sceneRect(next).center().toPoint();
         QAccessibleInterface* const acc = QAccessible::queryAccessibleInterface(next);
         const bool on = acc && (acc->state().checked || acc->state().selected) || next->property("checked").toBool() || next->property("current").toBool() || next->property("on").toBool();
+        if (driver && driver->property("quiet").toBool()) QTest::mouseMove(w, at - QPoint(30, 0));   // as a hand does
         QTest::mouseMove(w, at); QTest::qWait(20);
         const QString was = picture(); calls().clear(); QQuickItem* const focus = w->activeFocusItem();
         const auto settings = Settings::instance()->metaObject(); QVariantList v0;
@@ -118,6 +119,7 @@ int runClicks(QQuickWindow* w) {
             if (deaf) { printf("DEAD keyboard after %s\n", qPrintable(label)); ++dead; }
         }
     }
+    qApp->setProperty("realFullscreen", true);
     // Nothing may lie on anything else: the film, the controls, the chat beside them, the bar on top.
     if (w->property("playerOpen").toBool()) {
         const auto find = [&](const char* type) { QQuickItem* f = nullptr; walk(root, [&](QQuickItem* i) { if (!f && QByteArray(i->metaObject()->className()).startsWith(type)) f = i; }); return f; };
@@ -163,6 +165,9 @@ int runClicks(QQuickWindow* w) {
     // Space belongs to the film again after a click on the controls, also when the message box had the cursor.
     if (popups(w).isEmpty() && (w->property("sideChat").toBool() || w->property("chatMode").toString() == "float") && w->property("playerOpen").toBool()) {
         QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(w); // shortcuts need it; inside this process only
+        const QVariant quiet = driver ? driver->property("quiet") : QVariant();
+        if (driver) driver->setProperty("quiet", false);       // the whole bar, for the click on it
+        QTest::qWait(60);
         QMetaObject::invokeMethod(w, "writeMessage"); QTest::qWait(60);
         calls().clear(); for (char c : QByteArray("hi there")) QTest::keyClick(w, c); QTest::keyClick(w, Qt::Key_Return); QTest::qWait(60);
         const bool sent = calls().contains("send") && !calls().contains("toggle");
@@ -173,6 +178,7 @@ int runClicks(QQuickWindow* w) {
         const bool back = calls().contains("toggle");
         printf("%s typing a message, %s Space after a click on the bar\n", sent ? "ok  " : "DEAD", back ? "ok  " : "DEAD"); if (!back) qInfo("focus: %s", w->activeFocusItem() ? w->activeFocusItem()->metaObject()->className() : "nothing");
         dead += !sent + !back;
+        if (driver) driver->setProperty("quiet", quiet);
 
         // The message box and the keyboard.
         const auto writes = [&] { const QQuickItem* f = w->activeFocusItem(); return f && f->property("cursorPosition").isValid() && !f->property("readOnly").toBool(); };
@@ -216,6 +222,53 @@ int runClicks(QQuickWindow* w) {
         check(on && calls().contains("pushToTalk 0"), "push to talk on a Persian keyboard");
         Settings::instance()->setPushToTalk(ptt); calls().clear();
     }
+    // Small chat, nobody touches the mouse: the line to write on stays, the controls come when asked for.
+    if (driver && popups(w).isEmpty() && w->property("playerOpen").toBool() && Session::instance()->active()) {
+        const auto check = [&](bool ok, const char* what) { printf("%s %s\n", ok ? "ok  " : "DEAD", what); dead += !ok; };
+        const QString mode = Settings::instance()->chatMode(); const bool wasFull = App::instance()->fullscreen();
+        Settings::instance()->setChatMode("float"); App::instance()->setFullscreen(true); driver->setProperty("quiet", true);
+        auto* bar = qvariant_cast<QQuickItem*>(w->property("controls"));
+        const auto folded = [&] { return bar->property("folded").toBool(); };
+        const auto sceneAt = [&](double x, double y) { return bar->mapToScene({x, y}).toPoint(); };
+        const QPoint film(w->width() / 2, w->height() / 2), line = sceneAt(130, bar->height() - 26);
+        const auto away = [&] { QTest::mouseMove(w, film); QMetaObject::invokeMethod(w, "rest"); return QTest::qWaitFor(folded, 4500); };
+        const auto arrow = [&] { QQuickItem* a = nullptr; walk(root, [&](QQuickItem* i) { if (labelOf(i) == "Show the controls") a = i; }); return a; };
+        const bool went = away();
+        if (!went) for (const char* p : {"canHide", "wanted", "awake", "chrome", "sheetOpen", "framed", "cinema", "playerOpen"}) printf("     %s %s\n", p, qPrintable(w->property(p).toString()));
+        if (!went) for (const char* p : {"busy", "talk", "shown", "overLine"}) printf("     bar %s %s\n", p, qPrintable(bar->property(p).toString()));
+        check(went, "the controls fold away");
+        QTest::qWait(100);
+        QTest::mouseMove(w, film + QPoint(80, 40)); QTest::qWait(350);
+        check(folded(), "moving over the film does not bring them");
+        QTest::mouseMove(w, line); QTest::qWait(60); QTest::mouseMove(w, line + QPoint(9, 2)); QTest::qWait(400);
+        check(folded(), "nor does the line itself");
+        QTest::mouseClick(w, Qt::LeftButton, {}, line); QTest::qWait(60);
+        calls().clear(); for (char c : QByteArray("hey k")) QTest::keyClick(w, c); QTest::keyClick(w, Qt::Key_Return); QTest::qWait(60);
+        check(folded() && calls().contains("send") && !calls().contains("toggle"), "a click on the line and typing, without the controls");
+        QTest::mouseMove(w, film); QTest::qWait(60);
+        QTest::mouseMove(w, QPoint(line.x(), w->height() - 40)); QTest::mouseMove(w, QPoint(line.x(), w->height() - 2)); QTest::qWait(300);
+        check(!folded(), "the bottom edge under the line brings them");
+        check(away(), "and they go again");
+        QTest::mouseMove(w, QPoint(w->width() - 200, w->height() - 40)); QTest::qWait(300);
+        check(!folded(), "the bottom beside the line brings them");
+        away(); QTest::qWait(100);
+        QTest::mouseMove(w, QPoint(w->width() - 200, w->height() - 40)); QTest::qWait(20); QTest::mouseMove(w, film); QTest::qWait(300);
+        check(folded(), "passing by does not");
+        QQuickItem* a = arrow();
+        const QPoint at = a ? sceneRect(a).center().toPoint() : QPoint();
+        calls().clear(); QTest::mouseMove(w, at); QTest::mouseMove(w, at + QPoint(1, 1)); QTest::qWait(330);
+        const bool rested = a && !folded();
+        QTest::mouseClick(w, Qt::LeftButton, {}, at); QTest::qWait(60);
+        check(rested, "resting on the arrow brings them");
+        check(calls().isEmpty(), "a late click on the arrow presses nothing");
+        away(); QTest::qWait(100);
+        calls().clear(); QTest::mouseClick(w, Qt::LeftButton, {}, film); QTest::qWait(100);
+        check(!folded() && !calls().contains("toggle"), "one click on the film brings them");
+        driver->setProperty("quiet", false);
+        App::instance()->setFullscreen(wasFull); Settings::instance()->setChatMode(mode); QTest::qWait(300);
+        QMetaObject::invokeMethod(w, "rest");
+    }
+    qApp->setProperty("realFullscreen", false);
     // Shortcuts only count on the plain player.
     if (popups(w).isEmpty() && w->property("playerOpen").toBool()) {
         const QStringList keys{"Space", "K", "Left", "Right", "Ctrl+Left", "Ctrl+Right", "J", "Shift+Left", "Shift+Right", "Up", "Down", "Ctrl+Up", "Ctrl+Down", "M", "Home", "N", ".", ",", "[", "]",

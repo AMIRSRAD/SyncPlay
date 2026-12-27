@@ -1,4 +1,5 @@
 // STUB: replaced by the owner of this file.
+#include <QCoreApplication>
 #include "calls.h"
 #include "App.h"
 
@@ -12,8 +13,10 @@ App* App::instance() { static auto* s = new App; return s; }
 App* App::create(QQmlEngine*, QJSEngine*) { auto* s = instance(); QJSEngine::setObjectOwnership(s, QJSEngine::CppOwnership); return s; }
 QString App::version() const { return QStringLiteral(SYNCPLAY_VERSION); }
 bool App::testMode() const { return Settings::testMode(); }
-bool App::fullscreen() const { return {}; }
-void App::setFullscreen(bool on)  { called(__func__); }
+// Remembered only while a check wants it: pressing every button must not change the window each time.
+namespace { bool full = false; }
+bool App::fullscreen() const { return full; }
+void App::setFullscreen(bool on)  { called(__func__); if (qApp->property("realFullscreen").toBool() && on != full) { full = on; emit fullscreenChanged(); } }
 QString App::updateVersion() const { return {}; }
 bool App::updateBusy() const { return {}; }
 double App::updateProgress() const { return {}; }

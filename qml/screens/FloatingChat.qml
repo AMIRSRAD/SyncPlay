@@ -2,11 +2,12 @@ import QtQuick
 import QtQuick.Window
 import SyncPlay
 
-// New messages over the film. They leave again by themselves; writing happens in the control bar.
+// New messages over the film. They leave again by themselves; writing happens on the line below them.
 Item {
     id: root
     property bool writing: false         // the last messages stay while an answer is being written
     property bool popupsOnly: false      // chat hidden: only what others say
+    readonly property bool speaking: recent.count > 0 || !popupsOnly && Session.chat.typing.length > 0
     signal openChat
     height: col.height
     Column {

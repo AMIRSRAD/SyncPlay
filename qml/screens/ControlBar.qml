@@ -3,7 +3,8 @@ import SyncPlay
 import QtQuick.Window
 import QtQuick.Controls.Basic
 
-// With the small chat a line to write on; where we are in the film; the film's buttons.
+// Where we are in the film, and the film's buttons. With the small chat a line to write on lies above
+// them. That line stays when the buttons go: the bar folds up to a small one, at the bottom left.
 Item {
     id: root
     property bool shown: true
@@ -11,7 +12,16 @@ Item {
     readonly property bool flat: framed && Theme.barFlat
     readonly property Main win: Window.window as Main
     readonly property bool talk: Session.active && win.chatMode === "float"
-    readonly property bool busy: hover.hovered || seek.dragging || faces.opened || speeds.opened || shapes.opened || composer.busy
+    readonly property bool busy: (talk ? under.hovered : hover.hovered) || seek.dragging || faces.opened || speeds.opened || shapes.opened
+    readonly property bool overLine: talk && hover.hovered && !under.hovered
+    readonly property bool folded: talk && !shown
+    property bool lit: true              // folded: clearly there, or faint while nobody needs it
+    signal unfold
+    property real open: folded ? 0 : 1   // 0 to 1 while it unfolds
+    Behavior on open { enabled: root.talk && panel.opacity > 0; NumberAnimation { duration: Theme.ms(240); easing.type: Easing.OutCubic } }
+    readonly property real foldedWidth: Math.min(width, 640)
+    readonly property real foldedTop: y + height - lift
+    readonly property real panelTop: folded ? foldedTop : y      // where it is, or will be in a moment
     readonly property alias tracksButton: tracksBtn
     readonly property alias composer: composer
     // Less room, fewer buttons. What goes is still in the menu behind "More".
@@ -23,25 +33,50 @@ Item {
 
     readonly property real lift: talk ? 53 : 0      // the line to write on
     height: 108 + lift
-    opacity: shown ? 1 : 0
-    enabled: shown
-    transform: Translate { y: root.shown ? 0 : 18; Behavior on y { NumberAnimation { duration: Theme.ms(260); easing.type: Easing.OutCubic } } }
-    Behavior on opacity { NumberAnimation { duration: Theme.ms(220) } }
+    // A button may open under the pointer. A click meant for the arrow must not stop everybody's film.
+    onFoldedChanged: if (!folded && talk) justOpened.restart()
+    Timer { id: justOpened; interval: 450 }
 
     component Key: IconBtn { size: 40; anchors.verticalCenter: parent?.verticalCenter }
     component ShortMenu: PopMenu { y: -implicitHeight - 68 - root.lift;    /* above the bar, not over the timeline */ closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent }
 
+    Item {
+    id: panel
+    anchors { left: parent.left; bottom: parent.bottom }
+    width: root.foldedWidth + (root.width - root.foldedWidth) * root.open
+    height: root.lift + 108 * root.open
+    enabled: root.shown || root.talk
+    opacity: root.shown ? 1 : !root.talk ? 0 : root.lit || hover.hovered || composer.busy ? 1 : .5
+    transform: Translate { y: root.shown || root.talk ? 0 : 18; Behavior on y { NumberAnimation { duration: Theme.ms(260); easing.type: Easing.OutCubic } } }
+    Behavior on opacity { NumberAnimation { duration: Theme.ms(220) } }
+
     HoverHandler { id: hover }
     // On top of everything, or the buttons would take the click and this would never see it. It only looks.
-    Item { y: root.lift; width: parent.width; height: 108; z: 99; PointHandler { onActiveChanged: if (active) root.win.rest() } }
+    Item {
+        y: root.lift; width: parent.width; height: 108; z: 99
+        visible: !root.folded
+        HoverHandler {
+            id: under
+            property point first             // whoever moves on from there means the button they go to
+            onHoveredChanged: if (hovered) first = point.position
+            onPointChanged: if (hovered && Math.hypot(point.position.x - first.x, point.position.y - first.y) > 24) justOpened.stop()
+        }
+        PointHandler { onActiveChanged: if (active) root.win.rest() }
+        MouseArea { anchors.fill: parent; visible: justOpened.running; onPressed: root.win.rest() }
+    }
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton }   // clicks here never reach the film
     Glass { anchors.fill: parent; visible: !root.flat; tint: Theme.bar }
 
     Item {
+    anchors.fill: parent
+    clip: root.open < 1                  // not always: the timeline shows its picture above the bar
+    Item {
         id: row
         readonly property real side: root.flat && !Theme.edge ? 0 : 18
-        anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: side; rightMargin: side; topMargin: 12 + root.lift }
-        height: 90
+        // As wide as the open bar all the time, so nothing in it moves about while it unfolds.
+        x: side; y: 12 + root.lift; width: root.width - 2 * side; height: 90
+        enabled: root.shown
+        opacity: Math.max(0, root.open * 2 - 1); visible: opacity > 0
         Txt {
             id: now
             width: Math.max(52, implicitWidth); height: 30
@@ -150,17 +185,26 @@ Item {
             Key { name: App.fullscreen ? "window" : "full"; label: App.fullscreen ? qsTr("Leave full screen") : qsTr("Full screen"); keys: "F"; onClicked: App.fullscreen = !App.fullscreen }
         }
     }
+    }
 
-    // Small chat: a line of its own, as wide as the bar. No box: the bar itself is the box.
+    // Small chat: a line of its own, as wide as the bar. No box: the bar itself is the box. It stays when the rest goes.
     Item {
         id: line
         visible: root.talk
         anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: row.side; rightMargin: row.side }
         height: 53
-        WriteLine { on: composer.busy; x: root.flat ? 0 : Theme.borderWidth - row.side; width: parent.width - 2 * x; anchors.bottom: parent.bottom }
+        WriteLine { opacity: root.open * (on ? .7 : 1); on: composer.busy; x: root.flat ? 0 : Theme.borderWidth - row.side; width: parent.width - 2 * x; anchors.bottom: parent.bottom }
         Composer { id: composer; slim: true; x: -8; width: quick.x - x - 13; anchors.verticalCenter: parent.verticalCenter }
         Rectangle { width: 1; height: 20; anchors { right: quick.left; rightMargin: 6; verticalCenter: parent.verticalCenter } color: Theme.line }
-        EmojiRow { id: quick; width: 228; glyph: 21; anchors { right: parent.right; rightMargin: -6; verticalCenter: parent.verticalCenter } }
+        EmojiRow { id: quick; width: 228; glyph: 21; anchors { right: parent.right; rightMargin: -6 + 42 * (1 - root.open); verticalCenter: parent.verticalCenter } }
+        IconBtn {
+            size: 40; iconSize: 16; name: "up"; label: qsTr("Show the controls")
+            anchors { right: parent.right; rightMargin: -8; verticalCenter: parent.verticalCenter }
+            opacity: 1 - root.open; visible: opacity > 0; enabled: root.folded
+            onClicked: root.unfold()
+            Timer { interval: 220; running: root.folded && parent.hovered; onTriggered: root.unfold() }   // resting on it is enough
+        }
+    }
     }
     function nextChatMode() {
         const order = ["side", "float", "hidden"]

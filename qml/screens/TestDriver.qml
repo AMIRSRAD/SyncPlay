@@ -16,6 +16,7 @@ QtObject {
     readonly property var parts: spec.split(",")
     readonly property bool active: spec !== ""
     readonly property bool player: parts.some(p => ["player", "cinema"].includes(p) || p.startsWith("open="))
+    property bool quiet: parts.includes("quiet")       // nobody touches the mouse: the controls may go
     readonly property bool cinema: parts.includes("cinema")
 
     Component.onCompleted: {

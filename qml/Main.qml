@@ -56,9 +56,19 @@ Window {
     // ---- controls come and go
     readonly property bool canHide: playerOpen && !framed && Player.playing && !Player.loading
     property bool awake: true            // the pointer moved lately
-    readonly property bool chrome: !canHide || awake || sheetOpen || tracks.opened || playlist.opened || filmMenu.opened || controls.busy || test.active
+    readonly property bool chrome: !canHide || (controls.talk ? wanted : awake) || sheetOpen || tracks.opened || playlist.opened || filmMenu.opened || controls.busy || test.active && !test.quiet
     function wake() { awake = true; sleep.restart() }
     Timer { id: sleep; interval: 3000; running: win.canHide; onTriggered: win.awake = false }
+    // With the small chat the line to write on stays, and a mouse that moves only makes it clear. The
+    // controls come when somebody asks for them: at the bottom edge, with the arrow, or a click on the film.
+    property bool wanted: true
+    property bool high: false            // the pointer was last near the top, where the title bar is
+    readonly property bool titled: chrome || controls.talk && awake && high
+    function ask() { wanted = true; fold.interval = 2500; fold.restart() }
+    Timer { id: fold; interval: 2500; running: win.canHide && win.wanted
+            onTriggered: if (controls.busy || controls.overLine && !controls.composer.busy) restart(); else win.wanted = false }
+    Timer { id: reach; interval: 120; onTriggered: win.ask() }      // not when the pointer only passes by
+    Connections { target: controls; function onBusyChanged() { if (!controls.busy && win.wanted) { fold.interval = 1200; fold.restart() } } }
 
     Rectangle {
         anchors.fill: parent
@@ -128,10 +138,18 @@ Window {
             anchors.fill: parent
             hoverEnabled: true
             acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-            cursorShape: win.chrome ? Qt.ArrowCursor : Qt.BlankCursor
+            cursorShape: win.chrome || win.awake ? Qt.ArrowCursor : Qt.BlankCursor
             property point last
-            onPositionChanged: m => { if (Math.abs(m.x - last.x) + Math.abs(m.y - last.y) > 1) { last = Qt.point(m.x, m.y); win.wake() } }
-            onPressed: { win.rest(); win.wake() }
+            onPositionChanged: m => { if (Math.abs(m.x - last.x) + Math.abs(m.y - last.y) > 1) { last = Qt.point(m.x, m.y); win.wake(); follow(m.x, m.y) } }
+            function follow(x, y) {
+                win.high = y < 160
+                const onLine = x >= controls.x && x < controls.x + controls.foldedWidth && y < controls.y + controls.height
+                if (!controls.talk || y < controls.foldedTop || controls.folded && onLine) reach.stop()
+                else if (win.chrome) win.ask()
+                else if (!reach.running) reach.start()
+            }
+            onExited: reach.stop()
+            onPressed: { win.rest(); win.wake(); win.ask() }
             onClicked: m => {
                 if (m.button === Qt.RightButton) filmMenu.openAt(m.x, m.y)
                 else if (m.button === Qt.MiddleButton) App.fullscreen = !App.fullscreen
@@ -156,7 +174,7 @@ Window {
         Rectangle {
             visible: win.playerOpen && !win.framed
             width: film.width; height: 150
-            opacity: win.chrome ? 1 : 0
+            opacity: win.titled ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.ms(260) } }
             gradient: Gradient { GradientStop { position: 0; color: "#a8040c12" } GradientStop { position: 1; color: "transparent" } }
         }
@@ -182,6 +200,8 @@ Window {
             width: parent.width - 2 * x - win.sideSpace
             anchors.bottom: parent.bottom
             anchors.bottomMargin: win.framed ? (Theme.edge ? 0 : 22) : win.gap
+            lit: win.awake || floating.speaking
+            onUnfold: win.ask()
             onOpenTracks: (item, part) => tracks.openFor(item, part)
             onOpenMore: item => filmMenu.openFor(item)
             onOpenPlaylist: item => playlist.openFor(item)
@@ -195,7 +215,7 @@ Window {
             width: Math.min(560, win.filmRect.width * .5)
             // Down where the controls are, while those are away.
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: win.framed ? parent.height - win.filmRect.y - win.filmRect.height + 20 : win.chrome ? parent.height - controls.y + 16 : 32
+            anchors.bottomMargin: win.framed ? parent.height - win.filmRect.y - win.filmRect.height + 20 : win.chrome || controls.talk ? parent.height - controls.panelTop + 16 : 32
             Behavior on anchors.bottomMargin { NumberAnimation { duration: Theme.ms(260); easing.type: Easing.OutCubic } }
             onOpenChat: win.setChatMode("side")
         }
@@ -214,7 +234,7 @@ Window {
             // In full screen there are no window buttons, and the chat goes up to the top.
             width: parent.width - (win.cinema ? win.sideSpace : 0)
             beside: win.carded || win.cinema ? 0 : win.sideSpace
-            shown: win.chrome
+            shown: win.titled
             onBack: win.browsing = true
             onReturnToFilm: win.browsing = false
             onOpenRoom: win.openRoom("host")
@@ -235,8 +255,8 @@ Window {
 
     Keys_ { id: keys; onAskLink: text => dialogs.askLink(text); onShowKeys: dialogs.showKeys(); onLeaveFullscreen: { if (App.fullscreen) App.fullscreen = false } }
 
-    // Subtitles move up while the controls are where they belong.
-    Binding { target: Player; property: "subtitleLift"; value: win.playerOpen && !win.framed && win.chrome ? (win.height - controls.y) / Math.max(1, win.filmRect.height) : 0 }
+    // Subtitles move up while the controls, or the line to write on, are where they belong.
+    Binding { target: Player; property: "subtitleLift"; value: win.playerOpen && !win.framed && (win.chrome || controls.talk) ? (win.height - controls.panelTop) / Math.max(1, win.filmRect.height) : 0 }
 
     onActiveFocusItemChanged: world.talk(false)               // the release goes to somebody else
     // Home's text box is gone once a film is open. Somebody writing in the chat goes on writing.
