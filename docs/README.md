@@ -8,6 +8,9 @@ is right.
 > through a port on the router, or over a direct WebRTC connection arranged through public meeting
 > servers. Between 2.x apps everything is encrypted.
 
+The code and documents of 1.x are in the branch
+[`syncplay-1.x`](https://github.com/AMIRSRAD/SyncPlay/tree/syncplay-1.x).
+
 ## Contents
 
 | Doc | What it covers |

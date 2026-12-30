@@ -10,11 +10,15 @@ There is no SyncPlay server and no account. The room runs inside the app of the 
 Version 2.0 is a complete rewrite. It installs over 1.x, and the first time it starts it takes over
 your name, volume, subtitle look, recent films and a few other settings.
 
+The code of the old version is kept in the branch
+[`syncplay-1.x`](https://github.com/AMIRSRAD/SyncPlay/tree/syncplay-1.x).
+
 ## Pictures
 
 ![The start page with the films you have begun](docs/images/home.png)
 ![A film with the controls](docs/images/player.png)
-![A room with chat](docs/images/room.png)
+![The small message bar that stays when the controls go](docs/images/chat.png)
+![A room with the chat beside the film](docs/images/room.png)
 ![The six themes](docs/images/themes.png)
 
 ## Features

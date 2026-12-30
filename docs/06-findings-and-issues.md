@@ -141,9 +141,10 @@ Chats are not: the files are readable text, and only the room's code is hidden f
 
 ## Unfinished or inconsistent
 
-State of 2.0.0 before release.
+State of 2.0.0.
 
-- **The release workflow** (`.github/workflows/release.yml`) is new and has never run on GitHub. The libmpv
+- **The release workflow** (`.github/workflows/release.yml`) has never run to its end on GitHub: the installer of 2.0.0 was
+  built on the development PC. The libmpv
   build it needs disappears from its site after 30 days, so it is first looked for in a release `build-files`
   of our own repository.
 - **Memory reserved by the graphics driver** climbs to 1.1 to 1.3 GB while films play, then stops. Real use stays near
